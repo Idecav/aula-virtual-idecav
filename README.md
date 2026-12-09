@@ -14,6 +14,8 @@ Las actividades y los metadatos de cada entrega continúan en Firestore, en `ass
 
 Una vez configurado el job diario, los archivos que aún estén pendientes se eliminan al cumplir 30 días. El job usa `storage.objects` solo para enumerar archivos; la eliminación se hace por la Storage API, no mediante SQL directo. Las entregas antiguas que todavía tengan `fileUrl` de Firebase siguen mostrando ese enlace hasta que se reemplacen o se eliminen.
 
+Al actualizar una entrega se reemplaza su documento completo en Firestore, conservando la fecha de creación y omitiendo los campos del archivo anterior que ya no correspondan.
+
 ### Reglas de Firestore
 
 Las reglas completas están versionadas en `firestore.rules` y se configuran para despliegue mediante `firebase.json`. Los usuarios autenticados pueden leer actividades; solo el administrador puede crearlas o modificarlas. Cada alumno puede leer y enviar únicamente su propia entrega, mientras que el administrador puede revisar y actualizar las entregas recibidas. El rol de administrador sigue determinado por el perfil existente en `users/{uid}` y no puede modificarse desde el perfil propio.

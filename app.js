@@ -1932,13 +1932,9 @@ async function render() {
               ...(file
                 ? {
                   filePath, storageProvider: "supabase", fileName: file.name, fileSize: file.size,
-                  fileUploadedAt: serverTimestamp(), fileUrl: deleteField()
+                  fileUploadedAt: serverTimestamp()
                 }
-                : {
-                  filePath: deleteField(), storageProvider: deleteField(), fileUrl: deleteField(),
-                  fileName: deleteField(), fileSize: deleteField(), fileUploadedAt: deleteField()
-                }),
-              fileDeletedAt: deleteField(),
+                : {}),
               createdAt: previous?.createdAt || serverTimestamp(),
               updatedAt: serverTimestamp()
             });
