@@ -1145,22 +1145,53 @@ async function courseAveragesPage() {
       return `<tr><td>${esc(student.name || "Usuario sin perfil")}</td><td>${result ? `<details><summary>${result.count} · Ver detalle</summary><ul class="grade-details">${result.details.map(detail => `<li>${esc(detail.type)}: ${esc(detail.title)} · ${esc(detail.percentage.toFixed(1).replace(".", ","))} % · nota ${esc((1 + 6 * detail.percentage / 100).toFixed(1).replace(".", ","))}</li>`).join("")}</ul></details>` : "0"}</td><td>${result ? esc(result.average.toFixed(1).replace(".", ",")) : "Sin calificaciones"}</td><td>${result ? `<button class="btn secondary small" data-action="share-grade-report" data-id="${esc(student.id)}">Enviar PDF</button>` : ""}</td></tr>`;
     }).join("")}</tbody></table>` : empty("Sin alumnos inscritos", "Los promedios aparecerán cuando los alumnos participen en el curso.")}</div>`;
 }
+// El directorio público (solo nombre y foto) se mantiene desde el cliente porque no hay Cloud Functions.
+async function syncDirectoryProfiles() {
+  const entry = user => ({ name: user.name || "", photoUrl: user.photoUrl || "" });
+  try {
+    if (isStaff()) {
+      const users = docs(await getDocs(query(collection(db, "users"), where("role", "==", "student"))));
+      await Promise.all(users.filter(user => !user.disabled).map(user => setDoc(doc(db, "directory", user.id), entry(user))));
+    } else if (state.profile?.role === "student") {
+      await setDoc(doc(db, "directory", state.user.uid), entry(state.profile));
+    }
+  } catch (error) {
+    console.warn("No se pudo actualizar el directorio.", error);
+  }
+}
+async function ownCourseGrades() {
+  const uid = state.user.uid;
+  const courses = await getCourses();
+  const results = await Promise.all(courses.map(async course => {
+    try {
+      const base = ["courses", course.id];
+      const enrollment = await getDoc(doc(db, ...base, "enrollments", uid));
+      if (!enrollment.exists()) return null;
+      const [tasksSnap, examsSnap] = await Promise.all([
+        getDocs(collection(db, ...base, "tasks")), getDocs(collection(db, ...base, "exams"))
+      ]);
+      const exams = docs(examsSnap);
+      const taskSubmissions = (await Promise.all(docs(tasksSnap).map(async task => {
+        const snap = await getDoc(doc(db, ...base, "tasks", task.id, "submissions", uid));
+        return snap.exists() ? { ...snap.data(), id: uid, title: task.title } : null;
+      }))).filter(Boolean);
+      const examAttempts = (await Promise.all(exams.map(async exam => {
+        const snap = await getDoc(doc(db, ...base, "exams", exam.id, "attempts", uid));
+        return snap.exists() ? { ...snap.data(), id: uid, title: exam.title } : null;
+      }))).filter(Boolean);
+      return { title: course.title || "Curso sin título", paid: true, taskSubmissions, examAttempts };
+    } catch (error) {
+      console.warn("No se pudieron leer las notas de un curso.", error);
+      return null;
+    }
+  }));
+  return results.filter(Boolean);
+}
 async function directoryPage() {
   const students = [];
-  let courses = [];
-  let pageToken = "";
-  const seenPages = new Set();
-  do {
-    if (seenPages.has(pageToken)) throw new Error("No se pudo completar la paginación del directorio.");
-    seenPages.add(pageToken);
-    const result = await requestClassroomAccess({ action: "directory", pageToken });
-    if (!Array.isArray(result.students) || !Array.isArray(result.courses) || typeof result.nextPageToken !== "string") {
-      throw new Error("El directorio devolvió datos incompletos.");
-    }
-    students.push(...result.students);
-    if (!pageToken) courses = result.courses;
-    pageToken = result.nextPageToken;
-  } while (pageToken);
+  await syncDirectoryProfiles();
+  students.push(...docs(await getDocs(collection(db, "directory"))));
+  const courses = state.profile?.role === "student" ? await ownCourseGrades() : [];
   students.sort((a, b) => Number(b.id === state.user.uid) - Number(a.id === state.user.uid) ||
     (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" }));
   state.directoryStudents = new Map(students.map(student => [student.id, student]));
@@ -1169,7 +1200,7 @@ async function directoryPage() {
     const result = courseGradeAverages(course.taskSubmissions, course.examAttempts).get(state.user.uid);
     if (result) courseAverages.push(result.average);
     const grade = result ? result.average.toFixed(1).replace(".", ",") : "Sin calificaciones";
-    return `<li><strong>${esc(course.title)}</strong><br><small>${course.paid ? "Pago confirmado" : "Sin pago confirmado"} · Promedio: ${esc(grade)}</small></li>`;
+    return `<li><strong>${esc(course.title)}</strong><br><small>Promedio: ${esc(grade)}</small></li>`;
   }).join("");
   const generalAverage = courseAverages.length
     ? (courseAverages.reduce((sum, value) => sum + value, 0) / courseAverages.length).toFixed(1).replace(".", ",")

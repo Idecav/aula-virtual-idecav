@@ -65,6 +65,17 @@ service cloud.firestore {
       );
       allow delete: if isAdmin();
     }
+    match /directory/{uid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() &&
+        (isStaff() || (request.auth.uid == uid &&
+          get(/databases/$(database)/documents/users/$(uid)).data.role == 'student')) &&
+        request.resource.data.keys().hasOnly(['name', 'photoUrl']) &&
+        request.resource.data.name is string && request.resource.data.name.size() <= 100 &&
+        request.resource.data.photoUrl is string && request.resource.data.photoUrl.size() <= 200000 &&
+        (request.resource.data.photoUrl == '' || request.resource.data.photoUrl.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+'));
+      allow delete: if isAdmin();
+    }
     match /courses/{courseId} {
       allow read: if isStaff() || (signedIn() && resource.data.published == true);
       allow write: if isStaff();
