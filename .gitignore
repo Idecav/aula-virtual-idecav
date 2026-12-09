@@ -1,3 +1,5 @@
 # Keep the full-resolution graduation originals local; the site uses optimized copies.
 Imágenes/Graduados/IMG_*.jpg
 supabase/.temp/
+functions/node_modules/
+functions/lib/

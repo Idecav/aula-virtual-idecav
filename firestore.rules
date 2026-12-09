@@ -2,12 +2,22 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
-      return request.auth != null;
+      return request.auth != null &&
+        (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+         ((!('disabled' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.disabled != true) &&
+          (!('authValidAfter' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+           request.auth.token.auth_time >= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.authValidAfter)));
     }
     function isAdmin() {
       return signedIn() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    function isStaff() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'teacher'];
     }
     function isStudentOf(courseId) {
       return signedIn() &&
@@ -24,7 +34,8 @@ service cloud.firestore {
         get(/databases/$(database)/documents/paymentRequests/$(paymentRequestId)).data.verifiedAt is timestamp;
     }
     match /users/{uid} {
-      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow read: if isAdmin() || (isStaff() && resource.data.role == 'student') ||
+        (signedIn() && request.auth.uid == uid);
       allow create: if signedIn() && request.auth.uid == uid &&
         request.resource.data.keys().hasOnly(['name', 'email', 'role', 'address', 'phone', 'createdAt']) &&
         request.resource.data.name is string &&
@@ -40,7 +51,7 @@ service cloud.firestore {
         request.resource.data.phone.size() <= 30 &&
         request.resource.data.createdAt == request.time;
       allow update: if isAdmin() || (
-        signedIn() && request.auth.uid == uid &&
+        signedIn() && (request.auth.uid == uid || (isStaff() && resource.data.role == 'student')) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'address', 'phone', 'photoUrl']) &&
         (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name']) ||
           (request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100)) &&
@@ -55,10 +66,10 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
     match /courses/{courseId} {
-      allow read: if isAdmin() || (signedIn() && resource.data.published == true);
-      allow write: if isAdmin();
+      allow read: if isStaff() || (signedIn() && resource.data.published == true);
+      allow write: if isStaff();
       match /enrollments/{uid} {
-        allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+        allow read: if isStaff() || (signedIn() && request.auth.uid == uid);
         allow create: if isAdmin() || (signedIn() && request.auth.uid == uid &&
           get(/databases/$(database)/documents/users/$(uid)).data.accessAll == true &&
           get(/databases/$(database)/documents/courses/$(courseId)).data.published == true &&
@@ -73,26 +84,26 @@ service cloud.firestore {
         allow delete: if isAdmin();
       }
       match /topics/{topicId} {
-        allow read: if isAdmin() || isStudentOf(courseId);
-        allow write: if isAdmin();
+        allow read: if isStaff() || isStudentOf(courseId);
+        allow write: if isStaff();
       }
       match /resources/{resourceId} {
-        allow read: if isAdmin() || isStudentOf(courseId);
-        allow write: if isAdmin();
+        allow read: if isStaff() || isStudentOf(courseId);
+        allow write: if isStaff();
       }
       match /materials/{materialId} {
-        allow read: if isAdmin() || isStudentOf(courseId);
-        allow write: if isAdmin();
+        allow read: if isStaff() || isStudentOf(courseId);
+        allow write: if isStaff();
       }
       match /lessons/{lessonId} {
-        allow read: if isAdmin() || isStudentOf(courseId);
-        allow write: if isAdmin();
+        allow read: if isStaff() || isStudentOf(courseId);
+        allow write: if isStaff();
       }
       match /tasks/{taskId} {
-        allow read: if isAdmin() || isStudentOf(courseId);
-        allow write: if isAdmin();
+        allow read: if isStaff() || isStudentOf(courseId);
+        allow write: if isStaff();
         match /submissions/{uid} {
-          allow read: if isAdmin() || (signedIn() && request.auth.uid == uid && isStudentOf(courseId));
+          allow read: if isStaff() || (signedIn() && request.auth.uid == uid && isStudentOf(courseId));
           allow create: if signedIn() && request.auth.uid == uid && isStudentOf(courseId) &&
             request.resource.data.keys().hasOnly(['userId', 'userName', 'text', 'updatedAt']) &&
             request.resource.data.userId == uid &&
@@ -101,7 +112,7 @@ service cloud.firestore {
             request.resource.data.text.size() > 0 &&
             request.resource.data.text.size() <= 10000 &&
             request.resource.data.updatedAt == request.time;
-          allow update: if isAdmin() || (
+          allow update: if isStaff() || (
             signedIn() && request.auth.uid == uid && isStudentOf(courseId) &&
             !('grade' in resource.data) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt']) &&
@@ -110,17 +121,17 @@ service cloud.firestore {
             request.resource.data.text.size() <= 10000 &&
             request.resource.data.updatedAt == request.time
           );
-          allow delete: if isAdmin();
+          allow delete: if isStaff();
         }
       }
       match /quizzes/{quizId} {
-        allow read, write: if isAdmin();
+        allow read, write: if isStaff();
         match /keys/{version} {
-          allow read, write: if isAdmin();
+          allow read, write: if isStaff();
         }
       }
       match /quizzes/{quizId}/attempts/{uid} {
-        allow read: if isAdmin();
+        allow read: if isStaff();
         allow write: if false;
       }
       match /exams/{examId} {
@@ -131,15 +142,15 @@ service cloud.firestore {
         function versionData(version) {
           return get(/databases/$(database)/documents/courses/$(courseId)/exams/$(examId)/versions/$(version)).data;
         }
-        allow read: if isAdmin() || (isStudentOf(courseId) && resource.data.published == true);
-        allow write: if isAdmin();
+        allow read: if isStaff() || (isStudentOf(courseId) && resource.data.published == true);
+        allow write: if isStaff();
         match /versions/{version} {
-          allow read: if isAdmin() || canTakeExam();
-          allow write: if isAdmin();
+          allow read: if isStaff() || canTakeExam();
+          allow write: if isStaff();
         }
         match /attempts/{uid} {
-          allow read: if isAdmin() || (signedIn() && request.auth.uid == uid && isStudentOf(courseId));
-          allow create: if isAdmin() || (signedIn() && request.auth.uid == uid && canTakeExam() &&
+          allow read: if isStaff() || (signedIn() && request.auth.uid == uid && isStudentOf(courseId));
+          allow create: if isStaff() || (signedIn() && request.auth.uid == uid && canTakeExam() &&
             request.resource.data.keys().hasOnly(['userId', 'version', 'startedAt', 'submittedAt', 'answers', 'questionCount']) &&
             request.resource.data.userId == uid &&
             request.resource.data.version == get(/databases/$(database)/documents/courses/$(courseId)/exams/$(examId)).data.version &&
@@ -147,7 +158,7 @@ service cloud.firestore {
             request.resource.data.submittedAt == null &&
             request.resource.data.answers == [] &&
             request.resource.data.questionCount == versionData(request.resource.data.version).questionCount);
-          allow update: if isAdmin() || (signedIn() && request.auth.uid == uid && canTakeExam() &&
+          allow update: if isStaff() || (signedIn() && request.auth.uid == uid && canTakeExam() &&
             resource.data.submittedAt == null &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers', 'submittedAt']) &&
             request.resource.data.submittedAt == request.time &&
@@ -155,13 +166,13 @@ service cloud.firestore {
             request.resource.data.answers.size() == resource.data.questionCount &&
             request.resource.data.answers.hasOnly([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) &&
             request.time <= resource.data.startedAt + duration.value(versionData(resource.data.version).durationMillis, 'ms'));
-          allow delete: if isAdmin();
+          allow delete: if isStaff();
         }
       }
     }
     match /assignments/{assignmentId} {
       allow read: if signedIn();
-      allow write: if isAdmin();
+      allow write: if isStaff();
 
       match /submissions/{uid} {
         function validStudentSubmission() {
@@ -194,17 +205,17 @@ service cloud.firestore {
                 request.resource.data.fileSize <= 20971520 &&
                 request.resource.data.fileUploadedAt == request.time));
         }
-        allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+        allow read: if isStaff() || (signedIn() && request.auth.uid == uid);
         allow create: if validStudentSubmission() &&
           request.resource.data.createdAt == request.time;
-        allow update: if isAdmin() || (validStudentSubmission() &&
+        allow update: if isStaff() || (validStudentSubmission() &&
           request.resource.data.createdAt == resource.data.createdAt);
-        allow delete: if isAdmin();
+        allow delete: if isStaff();
       }
     }
     match /announcements/{announcementId} {
       allow read: if signedIn();
-      allow write: if isAdmin();
+      allow write: if isStaff();
       match /comments/{commentId} {
         allow read: if signedIn();
         allow create: if signedIn() &&
@@ -217,8 +228,8 @@ service cloud.firestore {
           request.resource.data.body.size() > 0 &&
           request.resource.data.body.size() <= 1000 &&
           request.resource.data.createdAt == request.time;
-        allow update: if isAdmin();
-        allow delete: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+        allow update: if isStaff();
+        allow delete: if isStaff() || (signedIn() && resource.data.userId == request.auth.uid);
       }
     }
     match /settings/payment {
@@ -227,7 +238,7 @@ service cloud.firestore {
     }
     match /settings/curriculum {
       allow read: if signedIn();
-      allow write: if isAdmin() &&
+      allow write: if isStaff() &&
         request.resource.data.keys().hasOnly(['title', 'body', 'bodyHtml', 'updatedAt', 'updatedBy']) &&
         request.resource.data.title is string &&
         request.resource.data.title.size() > 0 &&

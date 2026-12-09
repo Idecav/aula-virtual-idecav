@@ -14,7 +14,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { firebaseConfig } from "./js/firebase-config.js";
 import { supabaseConfig } from "./js/supabase-config.js";
 import { escapeHtml as esc, richField, richContent, richPayload, readRichFields, installRichEditor } from "./js/rich-text.js";
-import { courseGradeAverages } from "./js/grades.js";
+import { courseGradeAverages } from "./js/grades.js?v=2";
+import { createGradeReport } from "./js/grade-report.js?v=1";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -50,6 +51,8 @@ const docs = snap => snap.docs.map(item => ({ ...item.data(), id: item.id }));
 const courseRef = id => doc(db, "courses", id);
 const courseCollection = (id, name) => collection(db, "courses", id, name);
 const isAdmin = () => state.profile?.role === "admin";
+const isStaff = () => ["admin", "teacher"].includes(state.profile?.role);
+const roleLabel = role => ({ admin: "Administrador", teacher: "Profesor", student: "Alumno" })[role] || "Rol no reconocido";
 const shortDate = value => value?.toDate ? value.toDate().toLocaleDateString("es-ES") : "Sin fecha";
 const localDateKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const calendarMonthKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -122,7 +125,7 @@ function writeExamPublication(batch, courseId, examId, quiz, migrationComplete =
   });
 }
 async function migrateExam(courseId, examId) {
-  if (!isAdmin()) throw new Error("Solo el administrador puede preparar las pruebas.");
+  if (!isStaff()) throw new Error("Solo los profesores y administradores pueden preparar pruebas.");
   const privateRef = doc(db, "courses", courseId, "quizzes", examId);
   const needsMigration = await runTransaction(db, async transaction => {
     const [quiz, published] = await Promise.all([transaction.get(privateRef), transaction.get(examRef(courseId, examId))]);
@@ -234,7 +237,7 @@ async function submitStudentExam(courseId, id, answers) {
   });
 }
 async function gradeExamAttempt(courseId, id, uid) {
-  if (!isAdmin()) throw new Error("Solo el administrador puede calificar.");
+  if (!isStaff()) throw new Error("Solo los profesores y administradores pueden calificar.");
   return runTransaction(db, async transaction => {
     const target = examAttemptRef(courseId, id, uid);
     const snap = await transaction.get(target);
@@ -419,6 +422,26 @@ async function requestAssignmentFile(payload) {
   return result;
 }
 
+async function requestClassroomAccess(payload) {
+  if (!state.user) throw new Error("Inicia sesión para acceder a esta sección.");
+  const token = await state.user.getIdToken();
+  let response;
+  try {
+    response = await fetch(`https://us-central1-${firebaseConfig.projectId}.cloudfunctions.net/classroomAccess`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify(payload)
+    });
+  } catch (error) {
+    throw new Error("El servicio de alumnos no está disponible o no hay conexión. Inténtalo más tarde.", { cause: error });
+  }
+  let result;
+  try { result = await response.json(); } catch { throw new Error(`El servicio respondió con un formato inesperado (HTTP ${response.status}).`); }
+  if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : `No se pudo completar la operación (HTTP ${response.status}).`);
+  return result;
+}
+
 function notify(message, error = false) {
   toastRoot.innerHTML = `<div class="toast${error ? " error-toast" : ""}">${esc(message)}</div>`;
   clearTimeout(toastTimer);
@@ -461,7 +484,7 @@ async function enter(user, initialProfile = {}) {
   state.authMode = "login";
   state.user = user;
   state.profile = await profileFor(user, initialProfile);
-  state.page = isAdmin() ? "admin" : "dashboard";
+  state.page = isStaff() ? "admin" : "dashboard";
   state.course = null;
   state.profileEditing = false;
   state.studentAccess = null;
@@ -688,19 +711,19 @@ function shell(content) {
   const nav = [
     ["dashboard", "Inicio"],
     ["catalog", "Explorar cursos"],
-    ...(!isAdmin() ? [["my-courses", "Mis cursos"]] : []),
-    ...(isAdmin() ? [["members", "Miembros y alumnos"]] : []),
+    ...(!isStaff() ? [["my-courses", "Mis cursos"]] : []),
+    ["directory", "Miembros y alumnos"],
     ["announcements", "Anuncios"],
     ["settings", "Configuración"],
     ...(isAdmin() ? [["payment-info", "Información de Pagos"]] : [])
   ];
   return `<div class="shell${state.menuOpen ? " menu-open" : ""}"><button type="button" class="sidebar-backdrop" data-action="sidebar-close" aria-label="Cerrar menú de navegación" tabindex="-1"></button><aside class="sidebar" id="sidebar-menu"><div class="sidebar-heading"><div class="brand"><img class="brand-logo" src="Logo%20Negro.png" alt="Idecav, Iglesia de Dios Camino a la Victoria"></div><button type="button" class="sidebar-close" data-action="sidebar-close" aria-label="Cerrar menú de navegación">×</button></div>
     <div><p class="sidebar-label">MENÚ PRINCIPAL</p><nav class="nav" aria-label="Navegación principal">${nav.map(([page, label]) => {
-      const active = state.page === page || (state.page === "course" && page === (isAdmin() ? "catalog" : "my-courses")) || (state.page === "manage-payments" && page === "payment-info");
+      const active = state.page === page || (state.page === "course" && page === (isStaff() ? "catalog" : "my-courses")) || (state.page === "manage-payments" && page === "payment-info");
       return `<button data-action="navigate" data-page="${page}"${active ? ' class="active" aria-current="page"' : ""}>${label}${page === "payment-info" ? paymentBadge() : ""}</button>`;
     }).join("")}</nav></div>
     <div class="sidebar-bottom"><button class="btn ghost" data-action="logout">Cerrar sesión</button></div></aside>
-    <main class="main"><header class="topbar"><div class="topbar-start"><button type="button" class="sidebar-toggle" data-action="sidebar-toggle" aria-label="Abrir menú de navegación" aria-controls="sidebar-menu" aria-expanded="${state.menuOpen}"><span></span><span></span><span></span></button><p class="eyebrow">Tu espacio de aprendizaje</p></div><div class="topbar-actions">${isAdmin() ? `<button type="button" class="topbar-link" data-action="navigate" data-page="teacher-profile">Perfil del Profesor</button><details class="admin-menu"><summary>Administración</summary><div class="admin-menu-list">
+    <main class="main"><header class="topbar"><div class="topbar-start"><button type="button" class="sidebar-toggle" data-action="sidebar-toggle" aria-label="Abrir menú de navegación" aria-controls="sidebar-menu" aria-expanded="${state.menuOpen}"><span></span><span></span><span></span></button><p class="eyebrow">Tu espacio de aprendizaje</p></div><div class="topbar-actions">${isStaff() ? `<button type="button" class="topbar-link" data-action="navigate" data-page="teacher-profile">Perfil del Profesor</button><details class="admin-menu"><summary>Administración</summary><div class="admin-menu-list">
       <button type="button" data-action="navigate" data-page="admin">Panel general</button>
       <button type="button" data-action="navigate" data-page="review-tasks">Revisar Tareas</button>
       <button type="button" data-action="edit-course">Crear Curso</button>
@@ -708,13 +731,17 @@ function shell(content) {
       <button type="button" data-action="navigate" data-page="assignment-management">Fijar Entrega</button>
       <button type="button" data-action="navigate" data-page="averages">Gestionar Promedios</button>
       <button type="button" data-action="navigate" data-page="members">Gestión de Alumnos</button>
-      <button type="button" data-action="navigate" data-page="payment-info">Gestión de Pagos ${paymentBadge()}</button>
-    </div></details>` : ""}<div class="profile">${avatar(state.profile.name, state.profile.photoUrl)}<span class="profile-name">${esc(state.profile.name)}<br><small>${isAdmin() ? "Administrador" : "Estudiante"}</small>${!isAdmin() && state.studentAccess?.enabled ? ` <span class="badge green">Acceso Habilitado</span>` : ""}</span><button class="btn ghost small" data-action="logout">Salir</button></div></div></header>
+      ${isAdmin() ? `<button type="button" data-action="navigate" data-page="payment-info">Gestión de Pagos ${paymentBadge()}</button>` : ""}
+    </div></details>` : ""}<div class="profile">${avatar(state.profile.name, state.profile.photoUrl)}<span class="profile-name">${esc(state.profile.name)}<br><small>${esc(roleLabel(state.profile.role))}</small>${!isStaff() && state.studentAccess?.enabled ? ` <span class="badge green">Acceso Habilitado</span>` : ""}</span><button class="btn ghost small" data-action="logout">Salir</button></div></div></header>
     <div class="content">${content}</div></main></div>`;
 }
 async function getCourses() {
   const ref = collection(db, "courses");
-  return docs(await getDocs(isAdmin() ? ref : query(ref, where("published", "==", true))));
+  return docs(await getDocs(isStaff() ? ref : query(ref, where("published", "==", true))));
+}
+function managedUsersQuery() {
+  const ref = collection(db, "users");
+  return isAdmin() ? ref : query(ref, where("role", "==", "student"));
 }
 async function getEnrollments(courses) {
   const entries = await Promise.all(courses.map(async course => {
@@ -777,13 +804,13 @@ async function ensureCourseStats(courses) {
   })));
 }
 function courseCard(course, enrolled) {
-  const action = isAdmin() ? "edit-course" : "open-course";
-  const label = isAdmin() ? "Editar curso →" : enrolled ? "Ver curso →" : "Conocer curso →";
+  const action = isStaff() ? "edit-course" : "open-course";
+  const label = isStaff() ? "Editar curso →" : enrolled ? "Ver curso →" : "Conocer curso →";
   return `<article class="card"><div class="course-cover${course.coverImageUrl ? " has-image" : ""}">${course.coverImageUrl ? `<img src="${esc(course.coverImageUrl)}" alt="Portada de ${esc(course.title)}">` : `<span>FORMACIÓN ONLINE</span><b>✳</b>`}</div><div class="card-body">
     <span class="badge ${course.published ? "green" : "orange"}">${course.published ? "Disponible" : "Borrador"}</span>
     <h3>${esc(course.title)}</h3><div class="rich-content course-description">${richContent(course.description || "Un nuevo espacio para aprender.", course.descriptionHtml)}</div>
     <div class="course-card-meta"><span>📄 ${course.supportDocumentCount ? `${course.supportDocumentCount} documento${course.supportDocumentCount === 1 ? "" : "s"} de apoyo` : "Sin documentos de apoyo"}</span><span>📝 ${course.onlineTestCount ? `${course.onlineTestCount} prueba${course.onlineTestCount === 1 ? "" : "s"} online` : "Sin pruebas online"}</span></div>
-    <button class="btn ${enrolled || isAdmin() ? "secondary" : ""} small" data-action="${action}" data-id="${esc(course.id)}">${label}</button></div></article>`;
+    <button class="btn ${enrolled || isStaff() ? "secondary" : ""} small" data-action="${action}" data-id="${esc(course.id)}">${label}</button></div></article>`;
 }
 async function getDashboardAssignments() {
   const assignments = Array.isArray(state.assignments)
@@ -848,16 +875,16 @@ async function dashboardAssignmentCards(assignments) {
     : assignments.filter(item => item.dueDate >= today).slice(0, 6);
   const cards = await Promise.all(visible.map(async item => {
     const date = parseDateKey(item.dueDate);
-    const submittedSnap = isAdmin() ? null : await getDoc(doc(db, "assignments", item.id, "submissions", state.user.uid));
-    const submission = isAdmin() ? null : submittedSnap.exists() ? submittedSnap.data() : null;
+    const submittedSnap = isStaff() ? null : await getDoc(doc(db, "assignments", item.id, "submissions", state.user.uid));
+    const submission = isStaff() ? null : submittedSnap.exists() ? submittedSnap.data() : null;
     const expired = item.dueDate < today;
     const typeLabel = item.type === "exam" ? "Prueba" : "Trabajo";
-    const submissionList = isAdmin()
+    const submissionList = isStaff()
       ? `<div class="assignment-submissions"><button type="button" class="link-button" data-action="load-assignment-submissions" data-id="${esc(item.id)}" aria-expanded="false">Ver entregas recibidas</button><div class="assignment-submission-list" hidden></div></div>`
       : `<div class="assignment-student-status">${submission
         ? `<span class="badge green">Entrega enviada</span><small>Último envío: ${esc(shortDate(submission.updatedAt))}</small>${submission.fileDeletedAt ? `<small>El profesor eliminó el archivo después de confirmar su descarga.</small>` : assignmentFileExpired(submission) ? `<small>El archivo se eliminó automáticamente después de 30 días.</small>` : ""}<div class="row-actions">${assignmentFileLink(submission, item.id, state.user.uid)}${submission.link ? resourceLink(submission.link) : ""}</div>`
         : `<span class="badge orange">${expired ? "Plazo vencido" : "Pendiente"}</span>`}</div>`;
-    const studentAction = !isAdmin() && !expired
+    const studentAction = !isStaff() && !expired
       ? `<div class="assignment-card-action"><button type="button" class="btn small" data-action="toggle-assignment-form" data-id="${esc(item.id)}" data-submitted="${submission ? "true" : "false"}" aria-expanded="false">${submission ? "Actualizar entrega" : "Entregar"}</button></div>
         <form class="assignment-delivery-form" data-form="assignment-submit" data-id="${esc(item.id)}" enctype="multipart/form-data" hidden>
           <label class="field"><span>Foto o documento (opcional)</span><input type="file" name="file" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,application/pdf,application/msword,application/rtf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.oasis.opendocument.text,text/plain,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.pdf,.doc,.docx,.odt,.rtf,.txt,.xls,.xlsx,.ppt,.pptx"><small>Fotos, PDF, Word, Excel, PowerPoint, ODT, RTF o texto · máximo 20 MB.</small></label>
@@ -870,7 +897,7 @@ async function dashboardAssignmentCards(assignments) {
     return `<article class="assignment-card">
       <div class="assignment-date"><small>PLAZO</small><strong>${date.getDate()}</strong><span>${esc(monthShort)}</span></div>
       <div class="assignment-card-main"><div class="assignment-card-title"><span class="badge">${typeLabel}</span><small>${esc(assignmentDateLabel(item.dueDate))}</small></div><h3>${esc(item.title || "Actividad sin título")}</h3>${item.description ? `<p class="pre">${esc(item.description)}</p>` : ""}${submissionList}</div>
-      ${isAdmin() ? "" : `${studentAction}`}
+      ${isStaff() ? "" : `${studentAction}`}
     </article>`;
   }));
   const selectedLabel = state.calendarSelectedDate ? assignmentDateLabel(state.calendarSelectedDate) : "Próximas fechas";
@@ -880,7 +907,7 @@ async function dashboardAssignmentCards(assignments) {
   </div></section>`;
 }
 async function assignmentDashboard(assignments) {
-  const createForm = isAdmin() ? `<section class="panel assignment-create-panel">
+  const createForm = isStaff() ? `<section class="panel assignment-create-panel">
     <div><span class="badge">NUEVA ACTIVIDAD</span><h2>Programa una entrega</h2><p>Elige el tipo y la fecha límite. La actividad aparecerá en el calendario de tus alumnos.</p></div>
     <form class="form-grid" data-form="assignment-create">
       <div class="assignment-create-fields">${field("Título", "title", "", { required: true, maxlength: 120 })}
@@ -897,20 +924,20 @@ async function assignmentDashboard(assignments) {
 }
 async function dashboard() {
   const [courses, curriculumSnap, assignmentItems, announcementSnap] = await Promise.all([
-    isAdmin() ? getCourses() : Promise.resolve(state.studentAccess.courses),
+    isStaff() ? getCourses() : Promise.resolve(state.studentAccess.courses),
     getDoc(doc(db, "settings", "curriculum")),
     getDashboardAssignments(),
     getDocs(collection(db, "announcements"))
   ]);
-  const mine = isAdmin() ? [] : state.studentAccess.available;
+  const mine = isStaff() ? [] : state.studentAccess.available;
   const curriculum = curriculumSnap.exists() ? curriculumSnap.data() : null;
   const announcements = byNewest(docs(announcementSnap)).slice(0, 3);
-  return `${pageHead(`Hola, ${state.profile.name.split(" ")[0]} 👋`, isAdmin() ? "Administra los cursos y la comunidad de tu aula." : "Tu aprendizaje comienza aquí.")}
-    <div class="hero"><div><span class="badge">${isAdmin() ? "ADMINISTRACIÓN DEL AULA" : "TU AULA, A TU RITMO"}</span><h2>${isAdmin() ? "Tu aula, organizada en un solo lugar." : "Un buen día para aprender algo nuevo."}</h2><p>${isAdmin() ? "Gestiona los cursos, revisa las novedades y acompaña a tus alumnos." : "Explora tus cursos, sigue tu progreso y descubre todo lo que puedes lograr."}</p>${isAdmin() ? "" : `<button class="btn secondary hero-courses" data-action="navigate" data-page="my-courses">Ver Cursos disponibles →</button>`}</div><div class="hero-symbol">✳</div></div>
-    ${isAdmin() ? "" : `<section class="panel curriculum-panel"><span class="badge">MALLA CURRICULAR</span><h2>${esc(curriculum?.title || "Plan de formación")}</h2><div class="rich-content">${richContent(curriculum?.body || "El administrador aún no ha publicado la malla curricular.", curriculum?.bodyHtml)}</div></section>`}
-    <div class="stats"><div class="stat"><span class="stat-icon">▣</span><div><strong>${isAdmin() ? courses.length : mine.length}</strong><small>${isAdmin() ? "Cursos administrados" : "Mis cursos"}</small></div></div><div class="stat"><span class="stat-icon">▦</span><div><strong>${isAdmin() ? courses.filter(c => c.published).length : mine.length}</strong><small>Cursos disponibles</small></div></div><div class="stat"><span class="stat-icon">◉</span><div><strong>${announcements.length}</strong><small>Anuncios recientes</small></div></div></div>
+  return `${pageHead(`Hola, ${state.profile.name.split(" ")[0]} 👋`, isStaff() ? "Administra los cursos y la comunidad de tu aula." : "Tu aprendizaje comienza aquí.")}
+    <div class="hero"><div><span class="badge">${isStaff() ? "ADMINISTRACIÓN DEL AULA" : "TU AULA, A TU RITMO"}</span><h2>${isStaff() ? "Tu aula, organizada en un solo lugar." : "Un buen día para aprender algo nuevo."}</h2><p>${isStaff() ? "Gestiona los cursos, revisa las novedades y acompaña a tus alumnos." : "Explora tus cursos, sigue tu progreso y descubre todo lo que puedes lograr."}</p>${isStaff() ? "" : `<button class="btn secondary hero-courses" data-action="navigate" data-page="my-courses">Ver Cursos disponibles →</button>`}</div><div class="hero-symbol">✳</div></div>
+    ${isStaff() ? "" : `<section class="panel curriculum-panel"><span class="badge">MALLA CURRICULAR</span><h2>${esc(curriculum?.title || "Plan de formación")}</h2><div class="rich-content">${richContent(curriculum?.body || "El administrador aún no ha publicado la malla curricular.", curriculum?.bodyHtml)}</div></section>`}
+    <div class="stats"><div class="stat"><span class="stat-icon">▣</span><div><strong>${isStaff() ? courses.length : mine.length}</strong><small>${isStaff() ? "Cursos administrados" : "Mis cursos"}</small></div></div><div class="stat"><span class="stat-icon">▦</span><div><strong>${isStaff() ? courses.filter(c => c.published).length : mine.length}</strong><small>Cursos disponibles</small></div></div><div class="stat"><span class="stat-icon">◉</span><div><strong>${announcements.length}</strong><small>Anuncios recientes</small></div></div></div>
     ${await assignmentDashboard(assignmentItems)}
-    ${isAdmin() ? "" : `<div class="section-head"><h2>Continúa aprendiendo</h2><button class="link-button" data-action="navigate" data-page="my-courses">Ver mis cursos →</button></div>
+    ${isStaff() ? "" : `<div class="section-head"><h2>Continúa aprendiendo</h2><button class="link-button" data-action="navigate" data-page="my-courses">Ver mis cursos →</button></div>
     ${mine.length ? `<div class="cards">${mine.slice(0, 3).map(c => courseCard(c, true)).join("")}</div>` : `<div class="panel">${empty("Aún no tienes cursos habilitados", "Explora el catálogo y consulta el acceso dentro del curso que te interesa.")}<div style="text-align:center"><button class="btn secondary" data-action="navigate" data-page="catalog">Explorar cursos</button></div></div>`}`}
     <div class="section-head"><h2>Novedades del aula</h2><button class="link-button" data-action="navigate" data-page="announcements">Ver todos →</button></div>
     <div class="panel stack">${announcements.length ? (await Promise.all(announcements.map(announcementHtml))).join("") : empty("Sin anuncios por ahora", "Las novedades aparecerán aquí.")}</div>`;
@@ -936,7 +963,7 @@ async function paymentPage() {
 async function announcementHtml(item) {
   const [commentsSnap, requestsSnap] = await Promise.all([
     getDocs(collection(db, "announcements", item.id, "comments")),
-    isAdmin() ? Promise.resolve(null) : getDocs(query(collection(db, "paymentRequests"), where("userId", "==", state.user.uid)))
+    isStaff() ? Promise.resolve(null) : getDocs(query(collection(db, "paymentRequests"), where("userId", "==", state.user.uid)))
   ]);
   const comments = byNewest(docs(commentsSnap));
   const verifiedRequest = requestsSnap && docs(requestsSnap).find(request =>
@@ -945,21 +972,21 @@ async function announcementHtml(item) {
   return `<article class="announcement"><h3>${esc(item.title)}</h3><div class="rich-content">${richContent(item.body, item.bodyHtml)}</div><small>${esc(shortDate(item.createdAt))}</small>
     <div class="announcement-comments"><h4>Comentarios${comments.length ? ` (${comments.length})` : ""}</h4>
       ${comments.length ? `<div class="stack">${comments.map(comment => `<div class="announcement-comment"><strong>${esc(comment.userName)}</strong><p class="pre">${esc(comment.body)}</p><small>${esc(shortDate(comment.createdAt))}</small></div>`).join("")}</div>` : `<p class="muted">Todavía no hay comentarios.</p>`}
-      ${verifiedRequest ? `<form class="announcement-comment-form" data-form="announcement-comment" data-id="${esc(item.id)}" data-payment-request="${esc(verifiedRequest.id)}">${field("Escribe un comentario", "body", "", { textarea: true, required: true, maxlength: 1000 })}<button class="btn secondary small">Comentar</button></form>` : isAdmin() ? "" : `<small class="muted">Para comentar necesitas un pago verificado.</small>`}
+      ${verifiedRequest ? `<form class="announcement-comment-form" data-form="announcement-comment" data-id="${esc(item.id)}" data-payment-request="${esc(verifiedRequest.id)}">${field("Escribe un comentario", "body", "", { textarea: true, required: true, maxlength: 1000 })}<button class="btn secondary small">Comentar</button></form>` : isStaff() ? "" : `<small class="muted">Para comentar necesitas un pago verificado.</small>`}
     </div></article>`;
 }
 async function courseListing(mineOnly) {
-  let courses = isAdmin() ? await getCourses() : state.studentAccess.courses;
-  if (isAdmin()) courses = await ensureCourseStats(courses);
-  const enrollments = isAdmin() ? {} : state.studentAccess.enrollments;
-  const available = isAdmin() ? courses : state.studentAccess.available;
-  const visible = mineOnly ? available : courses.filter(c => c.published || isAdmin());
+  let courses = isStaff() ? await getCourses() : state.studentAccess.courses;
+  if (isStaff()) courses = await ensureCourseStats(courses);
+  const enrollments = isStaff() ? {} : state.studentAccess.enrollments;
+  const available = isStaff() ? courses : state.studentAccess.available;
+  const visible = mineOnly ? available : courses.filter(c => c.published || isStaff());
   return `${pageHead(mineOnly ? "Mis cursos" : "Explora nuestros cursos", mineOnly ? "Tu formación en un solo lugar." : "Encuentra tu próxima oportunidad de aprendizaje.")}
     ${visible.length ? `<div class="cards">${visible.map(c => courseCard(c, enrollments[c.id] || available.some(item => item.id === c.id))).join("")}</div>` : `<div class="panel">${empty("No hay cursos para mostrar", mineOnly ? "Todavía no tienes cursos habilitados. Consulta el acceso desde el catálogo." : "Pronto habrá cursos disponibles.")}</div>`}`;
 }
 async function announcementsPage() {
   const items = byNewest(docs(await getDocs(collection(db, "announcements"))));
-  return `${pageHead("Anuncios", "Mantente al día con las novedades del aula.", isAdmin() ? `<button class="btn" data-action="new-announcement">+ Crear anuncio</button>` : "")}<div class="panel stack">${items.length ? (await Promise.all(items.map(announcementHtml))).join("") : empty("No hay anuncios", "Vuelve más tarde para conocer las novedades.")}</div>`;
+  return `${pageHead("Anuncios", "Mantente al día con las novedades del aula.", isStaff() ? `<button class="btn" data-action="new-announcement">+ Crear anuncio</button>` : "")}<div class="panel stack">${items.length ? (await Promise.all(items.map(announcementHtml))).join("") : empty("No hay anuncios", "Vuelve más tarde para conocer las novedades.")}</div>`;
 }
 async function coursePage() {
   const ref = courseRef(state.course);
@@ -969,7 +996,7 @@ async function coursePage() {
   const enrollmentSnap = await getDoc(doc(db, "courses", state.course, "enrollments", state.user.uid));
   const enrollment = enrollmentSnap.exists() ? enrollmentSnap.data() : null;
   let heading = `${back("back-catalog")} ${pageHead(course.title, course.description || "Tu espacio de aprendizaje.", "", course.descriptionHtml)}${course.coverImageUrl ? `<img class="course-detail-cover" src="${esc(course.coverImageUrl)}" alt="Portada de ${esc(course.title)}">` : ""}`;
-  if (!enrollment && !isAdmin()) {
+  if (!enrollment && !isStaff()) {
     const profile = await getDoc(doc(db, "users", state.user.uid));
     const accessAll = profile.exists() && profile.data().accessAll === true;
     return `${heading}<div class="panel"><h2>Comienza tu aprendizaje</h2>${accessAll ? `<p>Tienes acceso habilitado a todos los cursos. Activa este curso para guardar tu progreso.</p><button class="btn" data-action="enroll">Activar curso →</button>` : `<p>Para acceder necesitas un pago confirmado y la autorización del administrador.</p><button class="btn" data-action="navigate" data-page="payment">Consultar pago →</button>`}</div>`;
@@ -979,7 +1006,7 @@ async function coursePage() {
   ].map(async name => sorted(docs(await getDocs(courseCollection(state.course, name))))));
   const meeting = materials.find(material => material.id === "meeting");
   if (meeting?.url) heading += `<div class="course-meeting-link"><a class="btn" href="${esc(meeting.url)}" target="_blank" rel="noopener noreferrer">Unirse a la reunión de Google Meet ↗</a></div>`;
-  const quizzes = state.tab !== "quizzes" || state.exam ? [] : isAdmin()
+  const quizzes = state.tab !== "quizzes" || state.exam ? [] : isStaff()
     ? sorted(docs(await getDocs(courseCollection(state.course, "quizzes"))))
     : await listStudentExams(state.course);
   const tabs = [
@@ -1022,7 +1049,7 @@ async function coursePage() {
       </form></article>`;
   } else {
     body = `<p class="muted">Rinde evaluaciones en línea con tiempo limitado. Tu calificación estará disponible después de la revisión del administrador.</p>` + (quizzes.length ? quizzes.map(q => `<article class="panel"><div class="section-head"><div><h3>${esc(q.title)}</h3><div class="rich-content muted">${richContent(q.description || `${q.questionCount ?? (q.questions || []).length} preguntas`, q.descriptionHtml)}</div></div><span class="badge ${q.graded ? "green" : "orange"}">${q.submitted ? q.graded ? `Resultado: ${esc(q.percentage)}%` : "Pendiente de calificación" : `${esc(q.timeLimit || 30)} min`}</span></div>
-      ${isAdmin() ? `<button class="btn secondary small" data-action="manage-course">Gestionar pruebas</button>` : q.submitted ? `<p>${q.graded ? `Prueba calificada: <strong>${esc(q.score)} de ${esc(q.questionCount)}</strong>.` : "Tus respuestas están guardadas. El administrador debe revisar la entrega para calcular tu nota."}</p>` : q.expired ? `<p>El tiempo de este intento terminó. Contacta al profesor para solicitar otro intento.</p>` : `<button class="btn small" data-action="start-exam" data-id="${esc(q.id)}" data-title="${esc(q.title)}">${q.started ? "Continuar prueba" : "Comenzar prueba"} →</button>`}</article>`).join("") : empty("Sin pruebas disponibles", "El administrador debe publicar las pruebas desde Gestionar contenido."));
+      ${isStaff() ? `<button class="btn secondary small" data-action="manage-course">Gestionar pruebas</button>` : q.submitted ? `<p>${q.graded ? `Prueba calificada: <strong>${esc(q.score)} de ${esc(q.questionCount)}</strong>.` : "Tus respuestas están guardadas. El administrador debe revisar la entrega para calcular tu nota."}</p>` : q.expired ? `<p>El tiempo de este intento terminó. Contacta al profesor para solicitar otro intento.</p>` : `<button class="btn small" data-action="start-exam" data-id="${esc(q.id)}" data-title="${esc(q.title)}">${q.started ? "Continuar prueba" : "Comenzar prueba"} →</button>`}</article>`).join("") : empty("Sin pruebas disponibles", "El administrador debe publicar las pruebas desde Gestionar contenido."));
   }
   setTimeout(() => startExamCountdown(state.exam), 0);
   return `${heading}<div class="section-head"><h2>Contenido del curso</h2></div><div class="tabs">${tabs.map(([id, label]) => `<button class="${state.tab === id ? "active" : ""}" data-action="tab" data-tab="${id}">${label}</button>`).join("")}</div><div class="stack">${body}</div>`;
@@ -1046,21 +1073,21 @@ function startExamCountdown(exam) {
   update();
 }
 async function adminPage() {
-  if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
+  if (!isStaff()) throw new Error("Solo los profesores y administradores pueden acceder a esta sección.");
   const courses = await ensureCourseStats(await getCourses());
   const [usersSnap, assignmentItems] = await Promise.all([
-    getDocs(collection(db, "users")),
+    getDocs(managedUsersQuery()),
     getDashboardAssignments()
   ]);
   const users = docs(usersSnap);
-  return `${pageHead("Administración", "Gestiona el contenido y la comunidad de tu aula.", `<button class="btn secondary" data-action="navigate" data-page="settings">⚙ Configuración</button>`)}
+  return `${pageHead("Administración", "Gestiona el contenido y la comunidad de tu aula.", isAdmin() ? `<button class="btn secondary" data-action="navigate" data-page="settings">⚙ Configuración</button>` : "")}
     ${await assignmentDashboard(assignmentItems)}
     <div class="stats"><div class="stat"><span class="stat-icon">▦</span><div><strong>${courses.length}</strong><small>Cursos creados</small></div></div><div class="stat"><span class="stat-icon">♙</span><div><strong>${users.length}</strong><small>Usuarios registrados</small></div></div></div>
     <div class="section-head"><h2>Cursos</h2><button class="btn small" data-action="edit-course">+ Crear curso</button></div>
     <div class="panel rows">${courses.length ? courses.map(c => `<div class="row"><div><h3>${esc(c.title)}</h3><p>${c.published ? "Publicado" : "Borrador"}</p><div class="rich-content muted">${richContent(c.description || "Sin descripción", c.descriptionHtml)}</div></div><div class="row-actions"><button class="btn secondary small" data-action="manage-course" data-id="${esc(c.id)}">Gestionar contenido</button><button class="btn ghost small" data-action="edit-course" data-id="${esc(c.id)}">Editar</button></div></div>`).join("") : empty("Aún no hay cursos", "Crea el primer curso para comenzar.")}</div>`;
 }
 async function taskCoursesPage(review) {
-  if (!isAdmin()) throw new Error("Solo los administradores pueden gestionar tareas.");
+  if (!isStaff()) throw new Error("Solo los profesores y administradores pueden gestionar tareas.");
   const courses = await getCourses();
   const tasksByCourse = review ? await Promise.all(courses.map(async course =>
     sorted(docs(await getDocs(courseCollection(course.id, "tasks"))))
@@ -1071,15 +1098,15 @@ async function taskCoursesPage(review) {
     </section>`).join("") : `<div class="panel">${empty("No hay cursos", "Crea un curso para gestionar sus tareas.")}</div>`}</div>`;
 }
 async function averagesPage() {
-  if (!isAdmin()) throw new Error("Solo los administradores pueden consultar promedios.");
+  if (!isStaff()) throw new Error("Solo los profesores y administradores pueden consultar promedios.");
   const courses = await getCourses();
   return `${pageHead("Gestionar promedios", "Selecciona un curso para consultar los promedios de sus alumnos.")}
     <div class="panel rows">${courses.length ? courses.map(course => `<div class="row"><strong>${esc(course.title)}</strong><button class="btn secondary small" data-action="course-averages" data-id="${esc(course.id)}">Ver promedios</button></div>`).join("") : empty("No hay cursos", "Crea un curso para consultar sus promedios.")}</div>`;
 }
 async function courseAveragesPage() {
-  if (!isAdmin()) throw new Error("Solo los administradores pueden consultar promedios.");
+  if (!isStaff()) throw new Error("Solo los profesores y administradores pueden consultar promedios.");
   const [courseSnap, usersSnap, enrollmentsSnap, tasksSnap, examsSnap, quizzesSnap] = await Promise.all([
-    getDoc(courseRef(state.course)), getDocs(collection(db, "users")),
+    getDoc(courseRef(state.course)), getDocs(managedUsersQuery()),
     getDocs(courseCollection(state.course, "enrollments")), getDocs(courseCollection(state.course, "tasks")),
     getDocs(courseCollection(state.course, "exams")), getDocs(courseCollection(state.course, "quizzes"))
   ]);
@@ -1088,10 +1115,10 @@ async function courseAveragesPage() {
   const exams = docs(examsSnap);
   const quizzes = docs(quizzesSnap);
   const taskSubmissions = (await Promise.all(docs(tasksSnap).map(async task =>
-    docs(await getDocs(collection(db, "courses", state.course, "tasks", task.id, "submissions")))
+    docs(await getDocs(collection(db, "courses", state.course, "tasks", task.id, "submissions"))).map(submission => ({ ...submission, title: task.title }))
   ))).flat();
   const examAttempts = (await Promise.all(exams.map(async exam =>
-    docs(await getDocs(collection(db, "courses", state.course, "exams", exam.id, "attempts")))
+    docs(await getDocs(collection(db, "courses", state.course, "exams", exam.id, "attempts"))).map(attempt => ({ ...attempt, title: exam.title }))
   ))).flat();
   const legacyAttempts = (await Promise.all(quizzes.filter(quiz =>
     !exams.some(exam => exam.id === quiz.id && exam.migrationComplete === true)
@@ -1099,7 +1126,7 @@ async function courseAveragesPage() {
     const currentIds = new Set(docs(await getDocs(collection(db, "courses", state.course, "exams", quiz.id, "attempts"))).map(attempt => attempt.id));
     const legacy = docs(await getDocs(collection(db, "courses", state.course, "quizzes", quiz.id, "attempts")));
     return legacy.filter(attempt => !currentIds.has(attempt.id)).map(attempt => ({
-      ...attempt, questionCount: (attempt.questions || quiz.questions || []).length
+      ...attempt, title: quiz.title, questionCount: (attempt.questions || quiz.questions || []).length
     }));
   }))).flat();
   const averages = courseGradeAverages(taskSubmissions, [...examAttempts, ...legacyAttempts]);
@@ -1107,27 +1134,67 @@ async function courseAveragesPage() {
   const students = Array.from(studentIds, id => ({ id, ...users.get(id) })).sort((a, b) =>
     (a.name || "").localeCompare(b.name || "", "es")
   );
+  state.gradeReports = new Map(students.map(student => [student.id, {
+    student: student.name || "Usuario sin perfil", email: student.email || "",
+    course: courseSnap.data().title, result: averages.get(student.id)
+  }]));
   return `${back("back-averages")} ${pageHead(`Promedios: ${courseSnap.data().title}`, "Consulta las notas de los alumnos de este curso.")}
     <p class="muted">Tareas y pruebas calificadas tienen igual ponderación. Conversión lineal: 0 % = 1,0 y 100 % = 7,0. Las entregas sin calificar no se incluyen; las pruebas se califican al revisar sus resultados.</p>
-    <div class="panel table-wrap">${students.length ? `<table><thead><tr><th>Alumno</th><th>Evaluaciones calificadas</th><th>Promedio</th></tr></thead><tbody>${students.map(student => {
+    <div class="panel table-wrap">${students.length ? `<table><thead><tr><th>Alumno</th><th>Evaluaciones calificadas</th><th>Promedio</th><th>Informe</th></tr></thead><tbody>${students.map(student => {
       const result = averages.get(student.id);
-      return `<tr><td>${esc(student.name || "Usuario sin perfil")}</td><td>${result?.count || 0}</td><td>${result ? esc(result.average.toFixed(1).replace(".", ",")) : "Sin calificaciones"}</td></tr>`;
+      return `<tr><td>${esc(student.name || "Usuario sin perfil")}</td><td>${result ? `<details><summary>${result.count} · Ver detalle</summary><ul class="grade-details">${result.details.map(detail => `<li>${esc(detail.type)}: ${esc(detail.title)} · ${esc(detail.percentage.toFixed(1).replace(".", ","))} % · nota ${esc((1 + 6 * detail.percentage / 100).toFixed(1).replace(".", ","))}</li>`).join("")}</ul></details>` : "0"}</td><td>${result ? esc(result.average.toFixed(1).replace(".", ",")) : "Sin calificaciones"}</td><td>${result ? `<button class="btn secondary small" data-action="share-grade-report" data-id="${esc(student.id)}">Enviar PDF</button>` : ""}</td></tr>`;
     }).join("")}</tbody></table>` : empty("Sin alumnos inscritos", "Los promedios aparecerán cuando los alumnos participen en el curso.")}</div>`;
 }
+async function directoryPage() {
+  const students = [];
+  let courses = [];
+  let pageToken = "";
+  const seenPages = new Set();
+  do {
+    if (seenPages.has(pageToken)) throw new Error("No se pudo completar la paginación del directorio.");
+    seenPages.add(pageToken);
+    const result = await requestClassroomAccess({ action: "directory", pageToken });
+    if (!Array.isArray(result.students) || !Array.isArray(result.courses) || typeof result.nextPageToken !== "string") {
+      throw new Error("El directorio devolvió datos incompletos.");
+    }
+    students.push(...result.students);
+    if (!pageToken) courses = result.courses;
+    pageToken = result.nextPageToken;
+  } while (pageToken);
+  students.sort((a, b) => Number(b.id === state.user.uid) - Number(a.id === state.user.uid) ||
+    (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" }));
+  state.directoryStudents = new Map(students.map(student => [student.id, student]));
+  const ownCourses = courses.map(course => {
+    const result = courseGradeAverages(course.taskSubmissions, course.examAttempts).get(state.user.uid);
+    const grade = result ? result.average.toFixed(1).replace(".", ",") : "Sin calificaciones";
+    return `<li><strong>${esc(course.title)}</strong><br><small>${course.paid ? "Pago confirmado" : "Sin pago confirmado"} · Promedio: ${esc(grade)}</small></li>`;
+  }).join("");
+  return `${pageHead("Miembros y alumnos", "Conoce a los integrantes del aula. Los cursos y las notas son privados.")}
+    ${students.length ? `<div class="student-grid" style="--student-columns:${Math.min(8, students.length)}">${students.map(student => {
+      const own = student.id === state.user.uid;
+      return `<article class="student-card${own ? " student-card-own" : ""}">
+        ${student.photoUrl ? `<button type="button" class="student-photo-button" data-action="view-student-photo" data-id="${esc(student.id)}" aria-label="Ampliar foto de ${esc(student.name)}">${avatar(student.name, student.photoUrl, "student-photo")}</button>` : avatar(student.name, "", "student-photo")}
+        <h2>${esc(student.name || "Alumno sin nombre")}</h2>${own ? `<span class="badge">Tu cuenta</span><ul class="student-courses">${ownCourses || "<li>Sin cursos o pagos registrados.</li>"}</ul>` : ""}
+      </article>`;
+    }).join("")}</div>` : `<div class="panel">${empty("Sin alumnos registrados", "Los alumnos aparecerán aquí cuando tengan un perfil.")}</div>`}
+    <dialog class="student-photo-dialog"><button type="button" class="student-photo-close" data-action="close-student-photo" aria-label="Cerrar foto">×</button><img alt=""></dialog>`;
+}
+
 async function membersPage() {
-  if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
+  if (!isStaff()) throw new Error("Solo los profesores y administradores pueden acceder a esta sección.");
   const [usersSnap, requestsSnap] = await Promise.all([
-    getDocs(collection(db, "users")), getDocs(collection(db, "paymentRequests"))
+    getDocs(managedUsersQuery()), isAdmin() ? getDocs(collection(db, "paymentRequests")) : Promise.resolve(null)
   ]);
-  const users = docs(usersSnap).sort((a, b) => Number(b.role === "admin") - Number(a.role === "admin"));
-  const requests = docs(requestsSnap);
-  return `${pageHead("Miembros y alumnos", "Consulta los miembros y administra sus cuentas.", `<button class="btn" data-action="edit-member">+ Agregar miembro</button>`)}
-    <div class="panel table-wrap"><table><thead><tr><th>Miembro</th><th>Correo</th><th>Contacto</th><th>Rol / estado</th><th>Pago</th><th>Acciones</th></tr></thead><tbody>${users.map(u => {
+  const users = docs(usersSnap).filter(user => isAdmin() || user.role === "student")
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" }));
+  const requests = requestsSnap ? docs(requestsSnap) : [];
+  return `${pageHead("Gestión de alumnos", "Consulta los miembros y administra sus perfiles.")}
+    <div class="panel table-wrap member-table"><table><thead><tr><th>Miembro</th><th>Correo</th><th>Contacto</th><th>Rol / estado</th>${isAdmin() ? "<th>Pago</th>" : ""}<th>Acciones</th></tr></thead><tbody>${users.map(u => {
       const payments = requests.filter(r => r.userId === u.id);
       const paid = payments.some(r => r.status === "paid");
       const pending = payments.filter(r => r.status === "pending").length;
-      return `<tr><td><div class="user-cell">${avatar(u.name, u.photoUrl, "small-avatar")}<strong>${esc(u.name)}</strong></div></td><td>${esc(u.email)}</td><td>${esc(u.phone || "Sin teléfono")}<br>${esc(u.address || "Sin dirección")}</td><td><span class="badge ${u.disabled ? "orange" : "green"}">${u.role === "admin" ? "Profesor" : "Alumno"}${u.disabled ? " · Suspendido" : ""}</span></td><td>${u.role === "admin" ? "" : `<span class="badge ${paid ? "green" : "orange"}">${paid ? "Pago confirmado" : "Sin pago confirmado"}</span>${pending ? `<br><small>${pending} pendiente(s)</small>` : ""}`}</td><td><div class="row-actions">${u.role !== "admin" ? `<button class="btn secondary small" data-action="manage-payments" data-return="members" data-id="${esc(u.id)}">Pagos y acceso</button>` : ""}${u.id === state.user.uid ? "Tu cuenta" : `<button class="btn ghost small" data-action="edit-member" data-id="${esc(u.id)}">Editar</button><button class="btn danger small" data-action="delete-member" data-id="${esc(u.id)}" data-name="${esc(u.name)}">Eliminar</button>`}</div></td></tr>`;
-    }).join("")}</tbody></table></div><p class="muted">Un alumno con acceso anterior puede no tener un pago registrado. Las altas de cuentas requieren Cloud Functions.</p>`;
+      return `<tr><td><div class="user-cell">${avatar(u.name, u.photoUrl, "small-avatar")}<strong>${esc(u.name)}</strong></div></td><td>${esc(u.email)}</td><td>${esc(u.phone || "Sin teléfono")}<br>${esc(u.address || "Sin dirección")}</td><td><span class="badge ${u.disabled ? "orange" : "green"}">${esc(roleLabel(u.role))}${u.disabled ? " · Suspendido" : ""}</span></td>${isAdmin() ? `<td>${u.role === "student" ? `<span class="badge ${paid ? "green" : "orange"}">${paid ? "Pago confirmado" : "Sin pago confirmado"}</span>${pending ? `<br><small>${pending} pendiente(s)</small>` : ""}` : ""}</td>` : ""}<td><div class="row-actions">${isAdmin() && u.role === "student" ? `<button class="btn secondary small" data-action="manage-payments" data-return="members" data-id="${esc(u.id)}">Pagos y acceso</button>` : ""}${u.id === state.user.uid ? "Tu cuenta" : `<button class="btn ghost small" data-action="edit-member" data-id="${esc(u.id)}">Editar perfil</button>${isAdmin() ? `<button class="btn secondary small" data-action="edit-account" data-id="${esc(u.id)}">Editar acceso</button>` : ""}`}</div></td></tr>`;
+    }).join("")}</tbody></table></div><p class="muted">Un alumno con acceso anterior puede no tener un pago registrado. Las cuentas nuevas se crean mediante el registro.</p>`;
 }
 async function settingsPage() {
   if (isAdmin()) {
@@ -1149,6 +1216,7 @@ async function settingsPage() {
         ${profile}
       </div>`;
   }
+  if (isStaff()) return `${pageHead("Configuración", "Consulta y gestiona tu perfil.")}${await profilePage()}`;
   const [requestsSnap, courses] = await Promise.all([
     getDocs(query(collection(db, "paymentRequests"), where("userId", "==", state.user.uid))),
     getCourses()
@@ -1238,11 +1306,11 @@ async function reviewTask() {
       ${field("Calificación (0 a 100)", "grade", s.grade ?? "", { id: `grade-${s.id}`, type: "number", min: 0, max: 100, required: true })}${field("Comentarios", "feedback", s.feedback || "", { id: `feedback-${s.id}`, textarea: true, maxlength: 3000 })}<button class="btn small">Guardar revisión</button></form></article>`).join("") : `<div class="panel">${empty("Sin entregas", "Las respuestas de los estudiantes aparecerán aquí.")}</div>`}</div>`;
 }
 async function reviewExam() {
-  if (!isAdmin()) throw new Error("Solo el administrador puede revisar las pruebas.");
+  if (!isStaff()) throw new Error("Solo los profesores y administradores pueden revisar pruebas.");
   await migrateExam(state.course, state.examId);
   const privateRef = doc(db, "courses", state.course, "quizzes", state.examId);
   const [exam, attemptsSnap, usersSnap] = await Promise.all([
-    getDoc(privateRef), getDocs(collection(examRef(state.course, state.examId), "attempts")), getDocs(collection(db, "users"))
+    getDoc(privateRef), getDocs(collection(examRef(state.course, state.examId), "attempts")), getDocs(managedUsersQuery())
   ]);
   if (!exam.exists()) throw new Error("La prueba ya no existe.");
   const users = Object.fromEntries(docs(usersSnap).map(user => [user.id, user]));
@@ -1271,10 +1339,10 @@ async function profilePage() {
   const details = editing
     ? `${field("Nombre completo", "name", state.profile.name, { required: true, maxlength: 100 })}${field("Dirección", "address", state.profile.address || "", { maxlength: 300 })}${field("Teléfono", "phone", state.profile.phone || "", { type: "tel", maxlength: 30 })}`
     : `<dl class="profile-details"><div><dt>Nombre</dt><dd>${esc(state.profile.name)}</dd></div><div><dt>Correo</dt><dd>${esc(state.profile.email)}</dd></div><div><dt>Dirección</dt><dd>${esc(state.profile.address || "Sin indicar")}</dd></div><div><dt>Teléfono</dt><dd>${esc(state.profile.phone || "Sin indicar")}</dd></div></dl>`;
-  return `<section class="panel profile-panel">${avatar(state.profile.name, state.profile.photoUrl, "large-avatar")}<div><div class="section-head"><h2>Mi perfil</h2><span class="badge">${isAdmin() ? "Profesor / Administrador" : "Alumno"}</span></div>
+  return `<section class="panel profile-panel">${avatar(state.profile.name, state.profile.photoUrl, "large-avatar")}<div><div class="section-head"><h2>Mi perfil</h2><span class="badge">${esc(roleLabel(state.profile.role))}</span></div>
       <form class="form-grid" data-form="profile">${details}
       ${editing ? `<label class="field"><span>Foto de perfil (opcional)</span><input type="file" name="photo" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG o WebP de hasta 10 MB; se reducirá y guardará como JPG.</small></label>` : ""}
-      <p class="muted">Tu dirección y teléfono solo son visibles para ti y los administradores.</p><div class="row-actions">${editing ? `<button class="btn small">Guardar perfil</button><button class="btn ghost small" type="button" data-action="cancel-profile">Cancelar</button>${state.profile.photoUrl ? `<button class="btn danger small" type="button" data-action="delete-photo">Quitar foto</button>` : ""}` : `<button class="btn secondary small" type="button" data-action="edit-profile">Editar perfil</button>`}</div></form></div></section>`;
+      <p class="muted">Tu dirección y teléfono solo son visibles para ti y el personal autorizado.</p><div class="row-actions">${editing ? `<button class="btn small">Guardar perfil</button><button class="btn ghost small" type="button" data-action="cancel-profile">Cancelar</button>${state.profile.photoUrl ? `<button class="btn danger small" type="button" data-action="delete-photo">Quitar foto</button>` : ""}` : `<button class="btn secondary small" type="button" data-action="edit-profile">Editar perfil</button>`}</div></form></div></section>`;
 }
 async function editorPage() {
   const { kind, id } = state.editor;
@@ -1306,10 +1374,9 @@ async function editorPage() {
   const title = titles[kind] || "contenido";
   let fields = kind === "member"
     ? field("Nombre completo", "name", item.name || "", { required: true, maxlength: 100 })
-      + field("Correo electrónico", "email", item.email || "", { type: "email", required: true, maxlength: 254 })
-      + `<div class="field"><label for="role">Rol</label><select id="role" name="role"><option value="student" ${item.role !== "admin" ? "selected" : ""}>Alumno</option><option value="admin" ${item.role === "admin" ? "selected" : ""}>Profesor / Administrador</option></select></div>
-      <label class="check"><input type="checkbox" name="disabled" ${item.disabled ? "checked" : ""}> Suspender el acceso del miembro</label>
-      <label class="field"><span>Foto de perfil (opcional)</span><input type="file" name="photo" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG o WebP · máximo 3 MB</small></label>`
+      + field("Dirección", "address", item.address || "", { maxlength: 300 })
+      + field("Teléfono", "phone", item.phone || "", { type: "tel", maxlength: 30 })
+      + `<label class="field"><span>Foto de perfil (opcional)</span><input type="file" name="photo" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG o WebP de hasta 10 MB.</small></label>${item.photoUrl ? `<label class="check"><input type="checkbox" name="removePhoto"> Quitar la foto actual</label>` : ""}`
     : field("Título", "title", item.title || "", { required: true, maxlength: 150 });
   if (kind === "course") fields += field("Descripción", "description", item.description || "", { richText: true, html: item.descriptionHtml, maxlength: 10000 })
     + `<label class="field"><span>Imagen de portada (opcional)</span><input type="file" name="coverImage" accept="${imageTypes.join(",")}"><small>JPG, PNG o WebP de hasta 10 MB; se comprimirá para el aula.</small>${item.coverImageUrl ? `<img class="course-editor-cover" src="${esc(item.coverImageUrl)}" alt="Portada actual">` : ""}</label>`
@@ -1327,14 +1394,33 @@ async function editorPage() {
     + `<label class="check"><input type="checkbox" name="published" ${item.published ? "checked" : ""}> Publicar prueba para alumnos inscritos</label>`;
   if (kind === "announcement") fields += field("Mensaje", "body", item.body || "", { richText: true, html: item.bodyHtml, required: true, maxlength: 10000 });
   if (["tasks", "quizzes", "topics", "resources"].includes(kind)) fields += field("Orden", "order", item.order ?? 0, { type: "number", min: 0, required: true });
-  return `${back(kind === "announcement" ? "back-announcements" : kind === "member" ? "back-members" : kind === "course" ? "back-admin" : "back-manage")} ${pageHead(`${id ? "Editar" : "Crear"} ${title}`, kind === "member" ? "Esta acción crea o modifica también la cuenta en Firebase Authentication." : "Completa los datos y guarda los cambios.")}<div class="panel"><form class="form-grid" data-form="editor" enctype="multipart/form-data">${fields}<div><button class="btn">Guardar ${title}</button></div></form></div>`;
+  return `${back(kind === "announcement" ? "back-announcements" : kind === "member" ? "back-members" : kind === "course" ? "back-admin" : "back-manage")} ${pageHead(`${id ? "Editar" : "Crear"} ${title}`, kind === "member" ? "Estos cambios solo modifican el perfil; no cambian el correo ni el acceso de Firebase Authentication." : "Completa los datos y guarda los cambios.")}<div class="panel"><form class="form-grid" data-form="editor" enctype="multipart/form-data">${fields}<div><button class="btn">Guardar ${title}</button></div></form></div>`;
+}
+async function accountEditorPage() {
+  if (!isAdmin() || !state.accountUser || state.accountUser === state.user.uid) throw new Error("No se puede gestionar esta cuenta.");
+  const account = await requestClassroomAccess({ action: "account-read", uid: state.accountUser });
+  if (!["student", "teacher", "admin"].includes(account.role) || typeof account.disabled !== "boolean" || typeof account.email !== "string") {
+    throw new Error("El servicio devolvió datos de cuenta incompletos.");
+  }
+  return `${back("back-members")} ${pageHead("Editar acceso", "Los cambios afectan el inicio de sesión y los permisos del usuario.")}
+    <div class="panel"><form class="form-grid" data-form="account">
+      ${field("Correo de acceso", "email", account.email, { type: "email", required: true, maxlength: 254 })}
+      <div class="field"><label for="account-role">Rol</label><select id="account-role" name="role">
+        ${["student", "teacher", "admin"].map(role => `<option value="${role}" ${role === account.role ? "selected" : ""}>${esc(roleLabel(role))}</option>`).join("")}
+      </select></div>
+      <label class="check"><input type="checkbox" name="disabled" ${account.disabled ? "checked" : ""}> Suspender acceso</label>
+      ${account.profileDisabled !== account.disabled ? `<p class="error">El estado del perfil y de Firebase Authentication no coincide. Comprueba el estado deseado y vuelve a guardarlo.</p>` : ""}
+      <p class="muted">El profesor gestiona cursos, tareas, promedios y perfiles de alumnos, pero no pagos ni roles. Cambiar el correo elimina su verificación anterior.</p>
+      <p class="muted">Para modificar el acceso, el administrador debe haber iniciado sesión durante los últimos cinco minutos.</p>
+      <div><button class="btn">Guardar acceso</button></div>
+    </form></div>`;
 }
 async function render() {
   const version = ++renderVersion;
-  if (!isAdmin()) state.studentAccess = null;
+  if (!isStaff()) state.studentAccess = null;
   root.innerHTML = shell(`<div class="loading" style="min-height:300px"><span class="spinner"></span><p>Cargando...</p></div>`);
   try {
-    if (!isAdmin()) {
+    if (!isStaff()) {
       const access = await getStudentAccess();
       if (version !== renderVersion) return;
       state.studentAccess = access;
@@ -1347,13 +1433,13 @@ async function render() {
       case "announcements": content = await announcementsPage(); break;
       case "settings": content = await settingsPage(); break;
       case "teacher-profile":
-        if (!isAdmin()) throw new Error("Solo los profesores pueden acceder a esta sección.");
+        if (!isStaff()) throw new Error("Solo los profesores pueden acceder a esta sección.");
         content = `${pageHead("Perfil del Profesor", "Consulta y gestiona tus datos personales.")}${await profilePage()}`;
         break;
       case "review-tasks": content = await taskCoursesPage(true); break;
       case "create-task": content = await taskCoursesPage(false); break;
       case "assignment-management":
-        if (!isAdmin()) throw new Error("Solo los administradores pueden fijar entregas.");
+        if (!isStaff()) throw new Error("Solo los profesores y administradores pueden fijar entregas.");
         content = `${pageHead("Fijar entrega", "Programa fechas para los trabajos y pruebas del calendario.")}${await assignmentDashboard(await getDashboardAssignments())}`;
         break;
       case "averages": content = await averagesPage(); break;
@@ -1361,7 +1447,9 @@ async function render() {
       case "payment": content = await paymentPage(); break;
       case "course": content = await coursePage(); break;
       case "admin": content = await adminPage(); break;
+      case "directory": content = await directoryPage(); break;
       case "members": content = await membersPage(); break;
+      case "account-editor": content = await accountEditorPage(); break;
       case "payment-info": content = await paymentInfoPage(); break;
       case "manage-payments": content = await managePayments(); break;
       case "manage": content = await manageCourse(); break;
@@ -1399,7 +1487,7 @@ async function render() {
     }
     const button = event.target.closest("[data-action]");
     if (!button) return;
-    const { action, id, page, tab, kind, role, offset, date } = button.dataset;
+    const { action, id, page, tab, kind, offset, date } = button.dataset;
     try {
       if (action === "sidebar-toggle") {
         setSidebarOpen(!state.menuOpen);
@@ -1442,6 +1530,18 @@ async function render() {
         state.exam = null;
         state.profileEditing = false;
         state.page = page;
+      } else if (action === "view-student-photo") {
+        const student = state.directoryStudents?.get(id);
+        const dialog = root.querySelector(".student-photo-dialog");
+        if (!student?.photoUrl || !dialog) throw new Error("La foto ya no está disponible.");
+        const image = dialog.querySelector("img");
+        image.src = student.photoUrl;
+        image.alt = `Foto de ${student.name}`;
+        dialog.showModal();
+        return;
+      } else if (action === "close-student-photo") {
+        root.querySelector(".student-photo-dialog")?.close();
+        return;
       } else if (action === "calendar-month") {
         if (!["-1", "1"].includes(offset)) throw new Error("El cambio de mes solicitado no es válido.");
         const [year, month] = (state.calendarMonth || calendarMonthKey()).split("-").map(Number);
@@ -1453,7 +1553,7 @@ async function render() {
       } else if (action === "calendar-clear") {
         state.calendarSelectedDate = "";
       } else if (action === "toggle-assignment-form") {
-        if (isAdmin()) throw new Error("Solo los alumnos pueden entregar actividades.");
+        if (isStaff()) throw new Error("Solo los alumnos pueden entregar actividades.");
         const form = button.closest(".assignment-card")?.querySelector(".assignment-delivery-form");
         if (!form) throw new Error("No se encontró el formulario de entrega.");
         form.hidden = !form.hidden;
@@ -1462,7 +1562,7 @@ async function render() {
         if (!form.hidden) form.querySelector('input[type="file"]')?.focus();
         return;
       } else if (action === "load-assignment-submissions") {
-        if (!isAdmin()) throw new Error("Solo el profesor puede revisar las entregas.");
+        if (!isStaff()) throw new Error("Solo el profesor puede revisar las entregas.");
         const card = button.closest(".assignment-card");
         const list = card?.querySelector(".assignment-submission-list");
         if (!list) throw new Error("No se encontró la lista de entregas.");
@@ -1482,7 +1582,7 @@ async function render() {
         return;
       } else if (action === "download-assignment-file") {
         const studentUid = button.dataset.uid || state.user?.uid;
-        if (!isAdmin() && studentUid !== state.user?.uid) throw new Error("Solo puedes descargar tus propias entregas.");
+        if (!isStaff() && studentUid !== state.user?.uid) throw new Error("Solo puedes descargar tus propias entregas.");
         const result = await requestAssignmentFile({ operation: "download", assignmentId: id, studentUid });
         if (typeof result.url !== "string") throw new Error("El servicio no devolvió una dirección de descarga.");
         const downloadUrl = new URL(result.url, `${supabaseConfig.url}/`);
@@ -1492,7 +1592,7 @@ async function render() {
         window.location.assign(downloadUrl.href);
         return;
       } else if (action === "delete-assignment-file") {
-        if (!isAdmin()) throw new Error("Solo el profesor puede eliminar archivos revisados.");
+        if (!isStaff()) throw new Error("Solo el profesor puede eliminar archivos revisados.");
         const studentUid = button.dataset.uid;
         if (!studentUid) throw new Error("No se pudo identificar al alumno de esta entrega.");
         if (!confirm("¿Ya descargaste y guardaste este archivo? Se eliminará permanentemente de Supabase Storage.")) return;
@@ -1550,10 +1650,12 @@ async function render() {
       } else if (action === "back-payments") {
         state.page = state.paymentReturnPage || "payment-info";
       } else if (action === "manage-payments") {
+        if (!isAdmin()) throw new Error("Solo el administrador puede gestionar pagos.");
         state.paymentUser = id;
         state.paymentReturnPage = button.dataset.return === "members" ? "members" : "payment-info";
         state.page = "manage-payments";
       } else if (action === "confirm-payment") {
+        if (!isAdmin()) throw new Error("Solo el administrador puede gestionar pagos.");
         if (!confirm("¿Verificaste en Mercado Pago la operación aprobada por $15.000 CLP, el alumno y la modalidad?")) return;
         button.disabled = true;
         const requestRef = doc(db, "paymentRequests", id);
@@ -1569,6 +1671,7 @@ async function render() {
         });
         notify("Pago confirmado. Ahora puedes dar acceso.");
       } else if (action === "grant-payment") {
+        if (!isAdmin()) throw new Error("Solo el administrador puede gestionar pagos.");
         if (!confirm("¿Habilitar el acceso correspondiente a este pago confirmado?")) return;
         button.disabled = true;
         const requestRef = doc(db, "paymentRequests", id);
@@ -1601,19 +1704,51 @@ async function render() {
         if (id) state.course = id;
         state.page = "manage";
       } else if (action === "create-course-task") {
-        if (!isAdmin()) throw new Error("Solo los administradores pueden crear tareas.");
+        if (!isStaff()) throw new Error("Solo los profesores y administradores pueden crear tareas.");
         state.course = id;
         state.editor = { kind: "tasks" };
         state.page = "editor";
       } else if (action === "review-course-task") {
-        if (!isAdmin()) throw new Error("Solo los administradores pueden revisar tareas.");
+        if (!isStaff()) throw new Error("Solo los profesores y administradores pueden revisar tareas.");
         state.course = button.dataset.course;
         state.task = id;
         state.page = "review";
       } else if (action === "course-averages") {
-        if (!isAdmin()) throw new Error("Solo los administradores pueden consultar promedios.");
+        if (!isStaff()) throw new Error("Solo los profesores y administradores pueden consultar promedios.");
         state.course = id;
         state.page = "course-averages";
+      } else if (action === "share-grade-report") {
+        if (!isStaff()) throw new Error("Solo los profesores y administradores pueden enviar informes.");
+        const reportData = state.gradeReports?.get(id);
+        if (!reportData?.result) throw new Error("No se encontró el informe solicitado.");
+        button.disabled = true;
+        const blob = await createGradeReport(reportData);
+        const file = new File([blob], "calificaciones.pdf", { type: "application/pdf" });
+        let shared = false;
+        if (typeof navigator.share === "function" && navigator.canShare?.({ files: [file] })) {
+          try {
+            await navigator.share({ files: [file], title: "Informe de calificaciones", text: `Informe de ${reportData.student} · ${reportData.course}${reportData.email ? ` · Destinatario: ${reportData.email}` : ""}` });
+            shared = true;
+          } catch (error) {
+            if (error.name === "AbortError") {
+              button.disabled = false;
+              return;
+            }
+            if (error.name !== "NotAllowedError") throw error;
+          }
+        }
+        if (!shared) {
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = file.name;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          notify("PDF descargado. Adjunta el archivo en el correo.");
+          window.location.href = `mailto:${encodeURIComponent(reportData.email)}?subject=${encodeURIComponent("Informe de calificaciones")}`;
+        }
+        button.disabled = false;
+        return;
       } else if (action === "back-averages") {
         state.page = "averages";
       } else if (action === "preview-course") {
@@ -1626,11 +1761,19 @@ async function render() {
       } else if (action === "edit-course") {
         state.editor = { kind: "course", id };
         state.page = "editor";
+      } else if (action === "edit-member") {
+        if (!isStaff() || !id || id === state.user.uid) throw new Error("No se puede editar esta cuenta desde aquí.");
+        state.editor = { kind: "member", id };
+        state.page = "editor";
+      } else if (action === "edit-account") {
+        if (!isAdmin() || !id || id === state.user.uid) throw new Error("No se puede gestionar esta cuenta.");
+        state.accountUser = id;
+        state.page = "account-editor";
       } else if (action === "edit-content") {
         state.editor = { kind, id };
         state.page = "editor";
       } else if (action === "new-announcement") {
-        if (!isAdmin()) throw new Error("Solo los administradores pueden crear anuncios.");
+        if (!isStaff()) throw new Error("Solo los profesores y administradores pueden crear anuncios.");
         state.editor = { kind: "announcement" };
         state.page = "editor";
       } else if (action === "review-task") {
@@ -1738,12 +1881,6 @@ async function render() {
         await updateDoc(doc(db, "users", state.user.uid), { photoUrl: "" });
         state.profile.photoUrl = "";
         notify("Foto quitada.");
-      } else if (action === "toggle-role") {
-        const newRole = role === "admin" ? "student" : "admin";
-        if (!confirm(newRole === "admin" ? "Este usuario podrá administrar toda el aula. ¿Continuar?" : "¿Quitar permisos de administrador a este usuario?")) return;
-        button.disabled = true;
-        await updateDoc(doc(db, "users", id), { role: newRole });
-        notify("Rol actualizado.");
       } else {
         return;
       }
@@ -1774,6 +1911,23 @@ async function render() {
   }
   async function saveEditor(form, data) {
     const { kind, id } = state.editor;
+    if (kind === "member") {
+      if (!isStaff() || !id || id === state.user.uid) throw new Error("No se puede editar esta cuenta desde aquí.");
+      const name = data.get("name").trim();
+      const address = data.get("address").trim();
+      const phone = data.get("phone").trim();
+      if (!name || name.length > 100 || address.length > 300 || phone.length > 30) throw new Error("Revisa el nombre, la dirección y el teléfono.");
+      const changes = { name, address, phone };
+      const photo = data.get("photo");
+      if (photo?.name && data.has("removePhoto")) throw new Error("Selecciona una foto nueva o quita la actual, no ambas.");
+      if (photo?.name) changes.photoUrl = await prepareImage(photo, 480);
+      else if (data.has("removePhoto")) changes.photoUrl = "";
+      await updateDoc(doc(db, "users", id), changes);
+      notify("Perfil actualizado.");
+      state.page = "members";
+      await render();
+      return;
+    }
     const title = data.get("title").trim();
     if (!title) throw new Error("El título es obligatorio.");
     let payload = { title };
@@ -1987,7 +2141,7 @@ async function render() {
           renderAuth("login");
           break;
         case "assignment-create": {
-          if (!isAdmin()) throw new Error("Solo el profesor puede programar actividades.");
+          if (!isStaff()) throw new Error("Solo el profesor puede programar actividades.");
           const title = data.get("title").trim();
           const type = data.get("type");
           const dueDate = data.get("dueDate");
@@ -2007,7 +2161,7 @@ async function render() {
           break;
         }
         case "assignment-submit": {
-          if (isAdmin()) throw new Error("Solo los alumnos pueden entregar actividades.");
+          if (isStaff()) throw new Error("Solo los alumnos pueden entregar actividades.");
           const assignmentSnap = await getDoc(doc(db, "assignments", form.dataset.id));
           if (!assignmentSnap.exists()) throw new Error("Esta actividad ya no está disponible.");
           const assignment = assignmentSnap.data();
@@ -2146,6 +2300,18 @@ async function render() {
           Object.assign(state.profile, changes);
           state.profileEditing = false;
           notify("Perfil actualizado.");
+          await render();
+          break;
+        }
+        case "account": {
+          if (!isAdmin() || !state.accountUser || state.accountUser === state.user.uid) throw new Error("No se puede gestionar esta cuenta.");
+          if (!confirm("¿Guardar el correo, rol y estado de acceso de este usuario?")) break;
+          await requestClassroomAccess({
+            action: "account-update", uid: state.accountUser,
+            email: data.get("email").trim(), role: data.get("role"), disabled: data.has("disabled")
+          });
+          notify("Acceso actualizado.");
+          state.page = "members";
           await render();
           break;
         }

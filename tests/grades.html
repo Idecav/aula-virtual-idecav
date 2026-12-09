@@ -4,7 +4,8 @@
 <body>
 <pre id="result">Ejecutando...</pre>
 <script type="module">
-  import { courseGradeAverages } from "../js/grades.js";
+  import { courseGradeAverages } from "../js/grades.js?v=2";
+  import { createGradeReport } from "../js/grade-report.js?v=1";
 
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
   const task = (id, grade) => ({ id, grade });
@@ -17,10 +18,21 @@
     assert(results.get("min").average === 1, "0 % debe equivaler a 1,0");
     assert(results.get("max").average === 7, "100 % debe equivaler a 7,0");
     assert(Math.abs(results.get("mixed").average - 5) < 1e-10 && results.get("mixed").count === 2, "Tareas y pruebas deben ponderarse por igual sin redondeo intermedio");
+    const details = courseGradeAverages([{ id: "s", grade: 50, title: "Ensayo" }], [{ ...exam("s", 2, 4), title: "Prueba final" }]).get("s").details;
+    assert(details.length === 2 && details[0].title === "Ensayo" && details[0].type === "Tarea" && details[1].title === "Prueba final" && details[1].percentage === 50, "El detalle debe conservar el título, tipo y porcentaje de cada evaluación calificada");
     assert(!results.has("pending") && !results.has("unfinished"), "Las evaluaciones pendientes no deben incluirse");
     let invalidRejected = false;
     try { courseGradeAverages([], [exam("invalid", 4, 3)]); } catch { invalidRejected = true; }
     assert(invalidRejected, "Una nota inválida debe producir un error");
+    const reportDetails = Array.from({ length: 100 }, (_, i) => ({ type: "Tarea", title: `Evaluación ${i + 1}`, percentage: 80 }));
+    const pdf = await createGradeReport({ student: "Alumno de prueba", course: "Curso de prueba", result: { average: 5.8, count: 100, details: reportDetails } });
+    const pdfText = new TextDecoder("latin1").decode(await pdf.arrayBuffer());
+    const pageCount = Number(pdfText.match(/\/Type \/Pages \/Count (\d+)/)?.[1]);
+    const xref = Number(pdfText.match(/startxref\n(\d+)/)?.[1]);
+    assert(pdf.type === "application/pdf" && pdfText.startsWith("%PDF-1.4") && pdfText.slice(xref, xref + 4) === "xref" && pageCount > 1, "El informe debe generar un PDF válido de varias páginas");
+    let emptyRejected = false;
+    try { await createGradeReport({ student: "Alumno", course: "Curso", result: { details: [] } }); } catch { emptyRejected = true; }
+    assert(emptyRejected, "No se debe crear un informe sin calificaciones");
     document.querySelector("#result").textContent = "Todas las pruebas pasaron.";
   } catch (error) {
     document.querySelector("#result").textContent = `Error: ${error.message}`;

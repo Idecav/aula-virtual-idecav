@@ -107,7 +107,7 @@ async function authenticate(request: Request) {
 
   const profile = await getFirestoreDocument(`users/${uid}`, tokenMatch[1]);
   const role = profile ? stringField(profile, "role") : "";
-  if (!["admin", "student"].includes(role)) {
+  if (!["admin", "teacher", "student"].includes(role)) {
     throw new HttpError(403, "No se pudo confirmar tu rol en el aula.");
   }
   return { uid, role, token: tokenMatch[1] };
@@ -225,7 +225,7 @@ async function handleOperation(request: Request, body: Record<string, unknown>) 
   if (operation === "download") {
     const assignmentId = requireDocumentId(body.assignmentId, "La actividad");
     const studentUid = requireDocumentId(body.studentUid, "El alumno");
-    if (studentUid !== user.uid && user.role !== "admin") {
+    if (studentUid !== user.uid && user.role !== "admin" && user.role !== "teacher") {
       throw new HttpError(403, "Solo puedes descargar tus propias entregas.");
     }
     const submission = await getFirestoreDocument(
@@ -241,7 +241,7 @@ async function handleOperation(request: Request, body: Record<string, unknown>) 
     });
     if (error || !data?.signedUrl) {
       console.error("Supabase Storage could not create a signed download URL.", error);
-      if (error?.statusCode === "404" || /not found/i.test(error?.message || "")) {
+      if ((error && "status" in error && error.status === 404) || /not found/i.test(error?.message || "")) {
         throw new HttpError(404, "El archivo ya no está disponible; puede haber cumplido los 30 días de conservación.");
       }
       throw new HttpError(502, "No se pudo preparar la descarga segura.");
@@ -258,7 +258,7 @@ async function handleOperation(request: Request, body: Record<string, unknown>) 
   }
 
   if (operation === "delete-after-download") {
-    if (user.role !== "admin") throw new HttpError(403, "Solo el profesor puede eliminar archivos revisados.");
+    if (user.role !== "admin" && user.role !== "teacher") throw new HttpError(403, "Solo el profesor puede eliminar archivos revisados.");
     const assignmentId = requireDocumentId(body.assignmentId, "La actividad");
     const studentUid = requireDocumentId(body.studentUid, "El alumno");
     const submission = await getFirestoreDocument(

@@ -20,9 +20,29 @@ Al actualizar una entrega se reemplaza su documento completo en Firestore, conse
 
 El profesor puede consultar los promedios desde **Administración → Gestionar Promedios**. Se incluyen tareas y pruebas calificadas del curso con igual ponderación; las entregas pendientes no se incluyen. Cada porcentaje se convierte linealmente a la escala de 1,0 a 7,0 (`1 + 6 × porcentaje / 100`), y el promedio se muestra con un decimal. Las pruebas deben revisarse primero para que su calificación quede disponible.
 
+El detalle muestra las evaluaciones y sus porcentajes. **Enviar PDF** genera el informe con el logo en el dispositivo: si permite compartir archivos, se puede elegir una aplicación de correo; en caso contrario se descarga y abre el correo para adjuntarlo manualmente. El informe no se envía automáticamente.
+
+En **Miembros y alumnos**, cada estudiante ve los nombres y fotos de sus compañeros, pero solo sus propios cursos y promedios. El listado se obtiene mediante la función Firebase `classroomAccess`, que exige un token válido, sin publicar perfiles completos. Si hay varios cursos, se muestra un promedio por curso; los pagos históricos no registrados aparecen como no confirmados.
+
+En **Gestión de alumnos**, el profesor puede editar nombre, contacto y foto de los alumnos. El administrador también puede editar el correo de acceso, el rol y la suspensión mediante **Editar acceso**. Los roles son Alumno, Profesor (gestión académica y perfiles de alumnos) y Administrador (además, pagos y roles). La modificación del acceso requiere que el administrador haya iniciado sesión durante los últimos cinco minutos. Cambiar el correo elimina la verificación anterior. Si la actualización de Authentication y Firestore queda incompleta, vuelve a abrir la cuenta, comprueba los datos y vuelve a guardarlos.
+
+### Configurar directorio y gestión de cuentas
+
+Antes de habilitar estas funciones, configura y despliega en conjunto las reglas, `assignment-files` y `classroomAccess`. Mientras `classroomAccess` no esté configurada, el directorio y **Editar acceso** mostrarán un error; la edición del perfil sigue disponible. Cloud Functions requiere el plan Blaze y puede generar costos de compilación, almacenamiento y uso.
+
+1. Crea la cuenta de servicio `classroom-access@aula-virtual-idecav.iam.gserviceaccount.com` en Google Cloud, sin crear claves. Concédele un rol personalizado con `datastore.entities.get`, `datastore.entities.list`, `datastore.entities.update`, `firebaseauth.users.get` y `firebaseauth.users.update`. La identidad de despliegue necesita permiso para usar esa cuenta de servicio. Firestore autoriza esta identidad mediante IAM, no mediante las reglas de cliente.
+2. Instala Node.js 22 y Firebase CLI, inicia sesión y ejecuta `npm ci --prefix functions` seguido de `firebase deploy --only functions:classroomAccess --project aula-virtual-idecav`. La función usa la identidad administrada de esa cuenta y no necesita claves privadas.
+3. Despliega `supabase functions deploy assignment-files` y publica las reglas de Firestore indicadas más abajo. Publica el frontend cuando ambos servicios estén listos. Prueba primero con cuentas de prueba de cada rol y verifica que el profesor no pueda gestionar pagos ni modificar roles.
+
+La función valida el token de Firebase, el estado de la cuenta y el rol en cada solicitud. Las operaciones sensibles requieren una sesión reciente. La suspensión se refleja tanto en Authentication como en Firestore para bloquear también las solicitudes con tokens existentes; tras reactivar, el usuario debe iniciar sesión nuevamente. Las dos actualizaciones no son atómicas, por lo que un fallo intermedio se informa expresamente.
+
+Las pruebas aisladas del servicio se ejecutan con Node.js 24: `node --test tests/classroom-access.test.cjs`. Usan datos simulados y no sustituyen las pruebas de reglas con el emulador ni una prueba de integración en Firebase y Supabase.
+
+Para comprobar las reglas, inicia el emulador de Firestore para el proyecto de prueba `demo-idecav-security` y ejecuta `node --test tests/firestore-rules.test.cjs`. La prueba usa el puerto local 8187 por defecto; si el emulador usa otro, establece `FIRESTORE_TEST_PORT`. Esta prueba escribe datos ficticios en el emulador, nunca en el proyecto real.
+
 ### Reglas de Firestore
 
-Las reglas completas están versionadas en `firestore.rules` y se configuran para despliegue mediante `firebase.json`. Los usuarios autenticados pueden leer actividades; solo el administrador puede crearlas o modificarlas. Cada alumno puede leer y enviar únicamente su propia entrega, mientras que el administrador puede revisar y actualizar las entregas recibidas. El rol de administrador sigue determinado por el perfil existente en `users/{uid}` y no puede modificarse desde el perfil propio.
+Las reglas completas están versionadas en `firestore.rules` y se configuran para despliegue mediante `firebase.json`. Los usuarios autenticados pueden leer actividades; el profesor y el administrador pueden gestionarlas y revisar entregas. Cada alumno puede leer y enviar únicamente su propia entrega. Solo el administrador gestiona pagos y roles; ninguno de ellos puede modificarse desde el perfil propio.
 
 Para publicar cambios de reglas desde una terminal autenticada con Firebase CLI, ejecuta `firebase deploy --only firestore:rules --project aula-virtual-idecav`.
 
