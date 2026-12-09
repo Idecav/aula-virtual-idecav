@@ -8,26 +8,68 @@ import {
   query, where, onSnapshot, serverTimestamp, deleteDoc, deleteField, runTransaction, writeBatch
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import {
-  getStorage, ref as storageRef, deleteObject
+  getStorage, ref as storageRef, deleteObject, uploadBytes, getDownloadURL
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { firebaseConfig } from "./js/firebase-config.js";
+import { supabaseConfig } from "./js/supabase-config.js";
 import { escapeHtml as esc, richField, richContent, richPayload, readRichFields, installRichEditor } from "./js/rich-text.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
+const supabaseClient = supabaseConfig.publishableKey
+  ? createClient(supabaseConfig.url, supabaseConfig.publishableKey, {
+    auth: { autoRefreshToken: false, persistSession: false }
+  })
+  : null;
+const assignmentFilesEndpoint = `${supabaseConfig.url}/functions/v1/assignment-files`;
 const root = document.querySelector("#app");
 const toastRoot = document.querySelector("#toast");
-const state = { user: null, profile: null, page: "dashboard", course: null, tab: "topics", registering: false, profileEditing: false, pendingPayments: null, studentAccess: null };
+const state = { user: null, profile: null, page: "dashboard", course: null, tab: "topics", registering: false, profileEditing: false, pendingPayments: null, studentAccess: null, assignments: null, publicView: "home", authMode: "login", calendarMonth: "", calendarSelectedDate: "" };
 let renderVersion = 0;
 let toastTimer;
 let stopPaymentListener = null;
+let stopAssignmentListener = null;
+const graduatePhotos = Array.from({ length: 11 }, (_, index) =>
+  `Im%C3%A1genes/Graduados/web/graduado-${String(index + 1).padStart(2, "0")}.jpg`
+);
+const graduatePhotoPositions = [30, 47, 44, 30, 37, 37, 30, 44, 37, 50, 17];
+const publicPages = [
+  { id: "home", file: "index.html", label: "Inicio" },
+  { id: "about", file: "quienes-somos.html", label: "Quiénes somos" },
+  { id: "academics", file: "estructura-academica.html", label: "Estructura académica" },
+  { id: "graduates", file: "graduados.html", label: "Graduados" },
+  { id: "information", file: "informacion-interes.html", label: "Información de interés" }
+];
+let graduateCarouselIndex = 0;
+let graduateCarouselTimer = null;
 
 const docs = snap => snap.docs.map(item => ({ ...item.data(), id: item.id }));
 const courseRef = id => doc(db, "courses", id);
 const courseCollection = (id, name) => collection(db, "courses", id, name);
 const isAdmin = () => state.profile?.role === "admin";
 const shortDate = value => value?.toDate ? value.toDate().toLocaleDateString("es-ES") : "Sin fecha";
+const localDateKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+const calendarMonthKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+function parseDateKey(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
+  if (!match) return null;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12);
+  return date.getFullYear() === Number(match[1]) && date.getMonth() === Number(match[2]) - 1 && date.getDate() === Number(match[3]) ? date : null;
+}
+function assignmentDateLabel(value, options = { weekday: "long", day: "numeric", month: "long", year: "numeric" }) {
+  const date = parseDateKey(value);
+  return date ? date.toLocaleDateString("es-CL", options) : "Fecha no válida";
+}
+function safeHttpsUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.href : "";
+  } catch {
+    return "";
+  }
+}
 const sorted = items => items.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.title || "").localeCompare(b.title || ""));
 const byNewest = items => items.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
 const field = (label, name, value = "", options = {}) => options.richText ? richField(label, name, value, options) : `<div class="field"><label for="${esc(options.id || name)}">${esc(label)}</label>${options.textarea
@@ -51,6 +93,7 @@ const avatar = (name, photoUrl, size = "") => photoUrl
 const fileSize = bytes => bytes >= 1024 * 1024
   ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
   : `${Math.ceil((bytes || 0) / 1024)} KB`;
+const assignmentFileRetentionMs = 30 * 24 * 60 * 60 * 1000;
 const examRef = (courseId, examId) => doc(db, "courses", courseId, "exams", examId);
 const examKeyRef = (courseId, examId, version) => doc(db, "courses", courseId, "quizzes", examId, "keys", version);
 const examVersionRef = (courseId, examId, version) => doc(examRef(courseId, examId), "versions", version);
@@ -244,6 +287,22 @@ function listenForPayments() {
     notify("No se pudieron actualizar las notificaciones de pagos.", true);
   });
 }
+function listenForAssignments() {
+  if (stopAssignmentListener) stopAssignmentListener();
+  stopAssignmentListener = null;
+  state.assignments = null;
+  if (!state.user) return;
+  const uid = state.user.uid;
+  stopAssignmentListener = onSnapshot(collection(db, "assignments"), snapshot => {
+    if (state.user?.uid !== uid) return;
+    state.assignments = docs(snapshot);
+    if (["admin", "dashboard"].includes(state.page) && !root.querySelector(".assignment-delivery-form:not([hidden])")) render();
+  }, error => {
+    if (state.user?.uid !== uid) return;
+    console.error(error);
+    notify("No se pudieron actualizar las fechas del calendario.", true);
+  });
+}
 
 function paymentUrl(value) {
   try {
@@ -330,6 +389,37 @@ async function removeStoredFile(path) {
   }
 }
 
+async function requestAssignmentFile(payload) {
+  if (!supabaseClient || !supabaseConfig.publishableKey) {
+    throw new Error("Falta configurar la clave pública de Supabase en js/supabase-config.js.");
+  }
+  if (!state.user) throw new Error("Inicia sesión para acceder a las entregas.");
+  const token = await state.user.getIdToken();
+  const response = await fetch(assignmentFilesEndpoint, {
+    method: "POST",
+    headers: {
+      apikey: supabaseConfig.publishableKey,
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    cache: "no-store",
+    body: JSON.stringify(payload)
+  });
+  const text = await response.text();
+  let result = {};
+  if (text) {
+    try {
+      result = JSON.parse(text);
+    } catch {
+      throw new Error(`El servicio de archivos respondió con un formato inesperado (HTTP ${response.status}).`);
+    }
+  }
+  if (!response.ok) {
+    throw new Error(typeof result.error === "string" ? result.error : `No se pudo completar la operación de archivo (HTTP ${response.status}).`);
+  }
+  return result;
+}
+
 function notify(message, error = false) {
   toastRoot.innerHTML = `<div class="toast${error ? " error-toast" : ""}">${esc(message)}</div>`;
   clearTimeout(toastTimer);
@@ -345,6 +435,8 @@ function report(error) {
     "auth/invalid-email": "El correo electrónico no es válido.",
     "auth/too-many-requests": "Demasiados intentos. Prueba más tarde.",
     "permission-denied": "No tienes permiso para esta operación. Comprueba las reglas de Firestore.",
+    "storage/unauthorized": "Firebase Storage no autorizó el archivo. Revisa sus reglas de acceso.",
+    "storage/canceled": "La carga del archivo fue cancelada.",
     "unavailable": "No se pudo conectar con Firebase. Comprueba tu conexión."
   };
   notify(messages[error.code] || error.message || "Ha ocurrido un error inesperado.", true);
@@ -366,6 +458,8 @@ async function profileFor(user, initialProfile = {}) {
   return snap.data();
 }
 async function enter(user, initialProfile = {}) {
+  state.publicView = "home";
+  state.authMode = "login";
   state.user = user;
   state.profile = await profileFor(user, initialProfile);
   state.page = isAdmin() ? "admin" : "dashboard";
@@ -373,6 +467,7 @@ async function enter(user, initialProfile = {}) {
   state.profileEditing = false;
   state.studentAccess = null;
   listenForPayments();
+  listenForAssignments();
   await render();
 }
 onAuthStateChanged(auth, async user => {
@@ -382,10 +477,14 @@ onAuthStateChanged(auth, async user => {
     else {
       if (stopPaymentListener) stopPaymentListener();
       stopPaymentListener = null;
+      if (stopAssignmentListener) stopAssignmentListener();
+      stopAssignmentListener = null;
       state.pendingPayments = null;
+      state.assignments = null;
       state.user = null;
       state.profile = null;
-      renderAuth();
+      if (state.publicView === "auth") renderAuth(state.authMode);
+      else renderPublicHome();
     }
   } catch (error) {
     report(error);
@@ -393,15 +492,166 @@ onAuthStateChanged(auth, async user => {
   }
 });
 
+function stopGraduateCarousel() {
+  if (graduateCarouselTimer !== null) clearInterval(graduateCarouselTimer);
+  graduateCarouselTimer = null;
+}
+
+function setGraduatePhoto(index) {
+  const image = root.querySelector("[data-graduate-slide]");
+  if (!image) return;
+  graduateCarouselIndex = index;
+  image.src = graduatePhotos[index];
+  image.alt = "Fotografía de graduados de Idecav";
+  image.style.objectPosition = `center ${graduatePhotoPositions[index]}%`;
+}
+
+function showRandomGraduatePhoto() {
+  if (graduatePhotos.length < 2) return;
+  const offset = 1 + Math.floor(Math.random() * (graduatePhotos.length - 1));
+  setGraduatePhoto((graduateCarouselIndex + offset) % graduatePhotos.length);
+}
+
+function startGraduateCarousel() {
+  if (graduateCarouselTimer !== null) return;
+  graduateCarouselTimer = setInterval(showRandomGraduatePhoto, 2000);
+}
+
+function setMobileNavigationOpen(open) {
+  const header = root.querySelector(".public-header");
+  const toggle = root.querySelector(".public-menu-toggle");
+  if (!header || !toggle) return;
+
+  header.classList.toggle("menu-open", open);
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.setAttribute("aria-label", open ? "Cerrar menú de navegación" : "Abrir menú de navegación");
+  if (open) header.querySelector(".public-nav a")?.focus();
+  else toggle.focus();
+}
+
+function getCurrentPublicPage() {
+  const file = window.location.pathname.split("/").pop()?.toLowerCase();
+  return publicPages.find(page => page.file === file)?.id || "home";
+}
+
+function renderPublicPageContent(page) {
+  if (page === "about") {
+    return `<section class="public-section public-about">
+      <div class="public-section-kicker">01 <span>QUIÉNES SOMOS</span></div>
+      <div class="public-about-copy">
+        <h1>Una formación centrada<br><em>en las Escrituras.</em></h1>
+        <p>Idecav ofrece un espacio de formación para estudiar la Biblia, profundizar en las enseñanzas sobre Dios y Jesucristo, y explorar la teología cristiana.</p>
+      </div>
+      <div class="public-about-note"><span>IDECAV</span><p>Estudio bíblico, teología y formación cristiana centrados en las Escrituras.</p></div>
+    </section>`;
+  }
+  if (page === "academics") {
+    return `<section class="public-section public-academics">
+      <div class="public-section-kicker">02 <span>ESTRUCTURA ACADÉMICA</span></div>
+      <div class="public-section-heading">
+        <div><h1>Explora las áreas<br><em>de estudio bíblico.</em></h1></div>
+        <p>Profundiza en las Escrituras y en temas fundamentales de la fe cristiana mediante cursos y recursos formativos.</p>
+      </div>
+      <div class="public-academic-grid">
+        <article class="public-academic-card"><span class="public-card-number">01</span><span class="public-card-icon">▤</span><h3>Estudio de las Escrituras</h3><p>Explora los libros, contextos y enseñanzas de la Biblia para comprender mejor su mensaje.</p></article>
+        <article class="public-academic-card"><span class="public-card-number">02</span><span class="public-card-icon">↗</span><h3>Teología cristiana</h3><p>Estudia las enseñanzas sobre Dios, la fe y los fundamentos de la vida cristiana.</p></article>
+        <article class="public-academic-card"><span class="public-card-number">03</span><span class="public-card-icon">✳</span><h3>Cristología y escatología</h3><p>Profundiza en la persona y obra de Jesús y en la esperanza futura desde una perspectiva bíblica.</p></article>
+      </div>
+    </section>`;
+  }
+  if (page === "graduates") {
+    return `<section class="public-graduates">
+      <div class="public-graduate-carousel" role="region" aria-label="Carrusel de fotografías de graduados">
+        <figure class="public-graduate-slide">
+          <img src="${graduatePhotos[graduateCarouselIndex]}" alt="Fotografía de graduados de Idecav" style="object-position:center ${graduatePhotoPositions[graduateCarouselIndex]}%" data-graduate-slide>
+        </figure>
+      </div>
+    </section>`;
+  }
+  if (page === "information") {
+    return `<section class="public-section public-interest">
+      <div class="public-section-kicker">04 <span>INFORMACIÓN PARA ESTUDIANTES</span></div>
+      <div class="public-section-heading">
+        <div><h1>Da el siguiente paso<br><em>en tu formación bíblica.</em></h1></div>
+        <p>Aquí encontrarás orientación sobre los contenidos, la inscripción y el acceso a los cursos de Biblia y teología.</p>
+      </div>
+      <div class="public-interest-grid">
+        <article><span>01 / FORMACIÓN</span><h3>Biblia y teología</h3><p>Conoce los cursos sobre las Escrituras, la teología cristiana, la cristología y la escatología.</p><a href="./estructura-academica.html">Ver áreas de estudio ↗</a></article>
+        <article><span>02 / INSCRIPCIÓN</span><h3>Fechas y valores</h3><p>Próximamente publicaremos las fechas de inscripción y los valores de los cursos bíblicos y teológicos.</p></article>
+        <article><span>03 / ACCESO AL AULA</span><h3>Continúa tus estudios</h3><p>Ingresa al aula virtual para acceder a tus cursos, lecturas y materiales de formación bíblica.</p><button class="link-button" data-action="public-login">Acceder</button></article>
+      </div>
+    </section>`;
+  }
+  return `<section class="public-hero">
+      <div class="public-hero-copy">
+        <span class="public-eyebrow"><span></span> ESTUDIOS BÍBLICOS Y TEOLÓGICOS · IDECAV</span>
+        <h1>Estudia las Escrituras.<br><em>Conoce a Jesucristo.</em></h1>
+        <p>Un espacio para estudiar la Biblia y profundizar en teología, cristología y escatología, desde la fe en Dios y Jesucristo.</p>
+        <div class="public-hero-actions">
+          <a class="btn" href="./estructura-academica.html">Explora los estudios <span aria-hidden="true">↓</span></a>
+          <a class="public-text-link" href="./graduados.html">Historias de graduados <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <a class="public-scroll-cue" href="./quienes-somos.html"><span></span> ESTUDIA LA PALABRA</a>
+    </section>
+    <section class="public-app-download" aria-labelledby="public-app-title">
+      <span class="public-app-download-icon" aria-hidden="true"><img src="App/app-icon.png" alt=""></span>
+      <div class="public-app-download-copy">
+        <span>APLICACIÓN PARA ESTUDIAR LA BIBLIA</span>
+        <h2 id="public-app-title">Lleva tus estudios bíblicos contigo</h2>
+        <p>Descarga la aplicación de Idecav y accede desde Android a tus cursos y materiales de estudio bíblico.</p>
+      </div>
+      <div class="public-app-download-action">
+        <a class="btn" href="App/Aula%20Virtual%20idecav%20App.apk" download="Aula-Virtual-Idecav.apk">
+          <span class="public-app-download-button-icon" aria-hidden="true">↓</span>
+          <span>Descargar para Android</span>
+          <span class="public-app-download-format">APK</span>
+        </a>
+        <small>Archivo APK · 8,1 MB</small>
+      </div>
+    </section>`;
+}
+
+function renderPublicHome() {
+ state.publicView = "home";
+ state.authMode = "login";
+ stopGraduateCarousel();
+ graduateCarouselIndex = Math.floor(Math.random() * graduatePhotos.length);
+ const pageId = getCurrentPublicPage();
+ const page = publicPages.find(item => item.id === pageId);
+ document.title = pageId === "home" ? "Idecav | Formación bíblica y teológica" : `${page.label} | Idecav`;
+ const dialog = root.querySelector(".auth-dialog");
+ if (dialog?.open) dialog.close();
+ root.innerHTML = `<main class="public-site" data-public-page="${pageId}">
+   <header class="public-header">
+     <a class="public-brand" href="./index.html" aria-label="Idecav Formación Bíblica, Iglesia de Dios Camino a la Victoria, inicio"><img src="Logo%20Negro.png" alt="Idecav, Iglesia de Dios Camino a la Victoria"><span>FORMACIÓN BÍBLICA</span></a>
+     <button class="public-menu-toggle" type="button" data-action="public-menu-toggle" aria-label="Abrir menú de navegación" aria-controls="public-nav" aria-expanded="false"><span></span><span></span><span></span></button>
+     <button class="public-nav-backdrop" type="button" data-action="public-menu-close" aria-label="Cerrar menú de navegación" tabindex="-1"></button>
+     <nav class="public-nav" id="public-nav" aria-label="Navegación principal">
+       <div class="public-nav-heading"><span>MENÚ</span><button class="public-nav-close" type="button" data-action="public-menu-close" aria-label="Cerrar menú de navegación">×</button></div>
+       ${publicPages.map(item => `<a href="./${item.file}"${item.id === pageId ? ' aria-current="page"' : ""}>${item.label}</a>`).join("")}
+       <button class="public-text-link public-login" data-action="public-login">Acceder</button>
+     </nav>
+   </header>
+   ${renderPublicPageContent(pageId)}
+   <footer class="public-footer"><a class="public-brand" href="./index.html" aria-label="Idecav Formación Bíblica, inicio"><img src="Logo%20Negro.png" alt="Idecav, Iglesia de Dios Camino a la Victoria"><span>FORMACIÓN BÍBLICA</span></a><div class="public-footer-info"><p>Estudio de las Escrituras y formación teológica para crecer en la fe.</p><small>© ${new Date().getFullYear()} Iglesia de Dios Camino a la Victoria. Todos los derechos reservados.</small></div><button class="public-text-link public-login" data-action="public-login">Acceder</button></footer>
+ </main>`;
+ if (pageId === "graduates") startGraduateCarousel();
+}
+
 function renderAuth(mode = "login") {
+ stopGraduateCarousel();
+ state.publicView = "auth";
+ state.authMode = mode;
+  const previousDialog = root.querySelector(".auth-dialog");
+  if (previousDialog?.open) previousDialog.close();
+  previousDialog?.remove();
   const register = mode === "register";
   const reset = mode === "reset";
-  root.innerHTML = `<main class="auth">
-    <section class="auth-art"><div class="brand"><img class="brand-logo" src="Logo%20Blanco.png" alt="Iglesia de Dios Camino a la Victoria IDE CAV"></div>
-      <div><p>UN ESPACIO PARA CRECER</p><h1>Aprender nos conecta con lo que viene.</h1><p>Tu formación, tus recursos y tu progreso en un solo lugar. Comienza a construir tu próximo logro.</p></div>
-      <small>Educación que transforma · Aula virtual</small></section>
-    <section class="auth-main"><div class="auth-box"><span class="badge">BIENVENIDO A TU ESPACIO</span>
-      <h1>${reset ? "Recupera tu acceso" : register ? "Crea tu cuenta" : "Hola de nuevo 👋"}</h1>
+  root.insertAdjacentHTML("beforeend", `<dialog class="auth-dialog" data-auth-mode="${mode}" aria-labelledby="auth-dialog-title">
+   <button type="button" class="auth-dialog-close" data-action="public-home" aria-label="Cerrar">×</button>
+   <div class="auth-box"><a class="public-brand auth-dialog-brand" href="./index.html" aria-label="Idecav Aula Virtual, inicio"><img src="Logo%20Negro.png" alt="Idecav, Iglesia de Dios Camino a la Victoria"><span>AULA VIRTUAL</span></a><span class="badge">BIENVENIDO A TU ESPACIO</span>
+      <h1 id="auth-dialog-title">${reset ? "Recupera tu acceso" : register ? "Crea tu cuenta" : "Hola de nuevo 👋"}</h1>
       <p class="muted">${reset ? "Te enviaremos un enlace para restablecer tu contraseña." : register ? "Empieza tu camino de aprendizaje." : "Ingresa tus datos para continuar aprendiendo."}</p>
       <form method="post" class="form-grid" data-form="${mode}">
         ${register ? field("Nombre completo", "name", "", { required: true, maxlength: 100 }) : ""}
@@ -413,7 +663,15 @@ function renderAuth(mode = "login") {
         ${!reset && !register ? `<div style="text-align:right"><button type="button" class="link-button" data-action="auth-reset">¿Olvidaste tu contraseña?</button></div>` : ""}
         <button class="btn" type="submit">${reset ? "Enviar enlace" : register ? "Crear cuenta" : "Iniciar sesión"} →</button>
       </form><div class="auth-footer">${register || reset ? `¿Ya tienes una cuenta? <button class="link-button" data-action="auth-login">Inicia sesión</button>` : `¿Aún no tienes cuenta? <button class="link-button" data-action="auth-register">Regístrate</button>`}</div>
-    </div></section></main>`;
+    </div></dialog>`);
+  const dialog = root.querySelector(".auth-dialog");
+  dialog.addEventListener("close", () => {
+    if (state.publicView === "auth" && state.authMode === dialog.dataset.authMode) renderPublicHome();
+  });
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) renderPublicHome();
+  });
+  dialog.showModal();
 }
 function shell(content) {
   const nav = [
@@ -425,7 +683,7 @@ function shell(content) {
     ["settings", "⚙", "Configuración"],
     ...(isAdmin() ? [["admin", "◇", "Administración"], ["payment-info", "＄", "Información de Pagos"]] : [])
   ];
-  return `<div class="shell"><aside class="sidebar"><div class="brand"><img class="brand-logo" src="Logo%20Negro.png" alt="Iglesia de Dios Camino a la Victoria IDE CAV"></div>
+  return `<div class="shell"><aside class="sidebar"><div class="brand"><img class="brand-logo" src="Logo%20Negro.png" alt="Idecav, Iglesia de Dios Camino a la Victoria"></div>
     <div><p class="sidebar-label">MENÚ PRINCIPAL</p><nav class="nav" aria-label="Navegación principal">${nav.map(([page, icon, label]) => `<button data-action="navigate" data-page="${page}" class="${state.page === page || (state.page === "course" && page === (isAdmin() ? "catalog" : "my-courses")) || (state.page === "manage-payments" && page === "payment-info") ? "active" : ""}"><span>${icon}</span>${label}${page === "payment-info" ? paymentBadge() : ""}</button>`).join("")}</nav></div>
     <div class="sidebar-bottom"><button class="btn ghost" data-action="logout">↪ Cerrar sesión</button></div></aside>
     <main class="main"><header class="topbar"><p class="eyebrow">Tu espacio de aprendizaje</p><div class="profile">${avatar(state.profile.name, state.profile.photoUrl)}<span class="profile-name">${esc(state.profile.name)}<br><small>${isAdmin() ? "Administrador" : "Estudiante"}</small>${!isAdmin() && state.studentAccess?.enabled ? ` <span class="badge green">Acceso Habilitado</span>` : ""}</span><button class="btn ghost small" data-action="logout">Salir</button></div></header>
@@ -504,18 +762,131 @@ function courseCard(course, enrolled) {
     <div class="course-card-meta"><span>📄 ${course.supportDocumentCount ? `${course.supportDocumentCount} documento${course.supportDocumentCount === 1 ? "" : "s"} de apoyo` : "Sin documentos de apoyo"}</span><span>📝 ${course.onlineTestCount ? `${course.onlineTestCount} prueba${course.onlineTestCount === 1 ? "" : "s"} online` : "Sin pruebas online"}</span></div>
     <button class="btn ${enrolled || isAdmin() ? "secondary" : ""} small" data-action="${action}" data-id="${esc(course.id)}">${label}</button></div></article>`;
 }
+async function getDashboardAssignments() {
+  const assignments = Array.isArray(state.assignments)
+    ? state.assignments
+    : docs(await getDocs(collection(db, "assignments")));
+  state.assignments = assignments;
+  return assignments
+    .filter(item => parseDateKey(item.dueDate))
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || (a.title || "").localeCompare(b.title || ""));
+}
+function dashboardCalendar(assignments) {
+  const monthKey = /^\d{4}-\d{2}$/.test(state.calendarMonth) ? state.calendarMonth : calendarMonthKey();
+  const [year, month] = monthKey.split("-").map(Number);
+  const firstDay = new Date(year, month - 1, 1, 12);
+  const offset = (firstDay.getDay() + 6) % 7;
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const cellCount = Math.ceil((offset + daysInMonth) / 7) * 7;
+  const markedDates = new Map();
+  assignments.forEach(item => markedDates.set(item.dueDate, (markedDates.get(item.dueDate) || 0) + 1));
+  const monthLabel = firstDay.toLocaleDateString("es-CL", { month: "long", year: "numeric" });
+  const weekdays = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+  const days = Array.from({ length: cellCount }, (_, index) => {
+    const day = index - offset + 1;
+    if (day < 1 || day > daysInMonth) return `<span class="calendar-day calendar-day-empty" aria-hidden="true"></span>`;
+    const date = `${monthKey}-${String(day).padStart(2, "0")}`;
+    const count = markedDates.get(date) || 0;
+    const classes = ["calendar-day", date === localDateKey() ? "calendar-day-today" : "", date === state.calendarSelectedDate ? "calendar-day-selected" : "", count ? "calendar-day-marked" : ""].filter(Boolean).join(" ");
+    const label = `${day} de ${monthLabel}${count ? `, ${count} fecha${count === 1 ? "" : "s"} programada${count === 1 ? "" : "s"}` : ""}`;
+    return `<button type="button" class="${classes}" data-action="calendar-date" data-date="${date}" aria-label="${esc(label)}" aria-pressed="${date === state.calendarSelectedDate}"><span>${day}</span>${count ? `<i>${count > 9 ? "9+" : count}</i>` : ""}</button>`;
+  }).join("");
+  return `<section class="panel assignment-calendar">
+    <div class="assignment-calendar-head"><div><span class="badge">CALENDARIO</span><h2>Fechas importantes</h2></div><div class="calendar-month-controls"><button type="button" class="calendar-arrow" data-action="calendar-month" data-offset="-1" aria-label="Mes anterior">‹</button><button type="button" class="calendar-arrow" data-action="calendar-month" data-offset="1" aria-label="Mes siguiente">›</button></div></div>
+    <h3 class="calendar-month-title">${esc(monthLabel)}</h3>
+    <div class="calendar-grid calendar-weekdays" aria-hidden="true">${weekdays.map(day => `<span>${day}</span>`).join("")}</div>
+    <div class="calendar-grid calendar-days">${days}</div>
+    <div class="calendar-legend"><span><i></i> Fecha de entrega</span>${state.calendarSelectedDate ? `<button type="button" class="link-button" data-action="calendar-clear">Ver próximas fechas</button>` : `<small>Selecciona un día para ver sus actividades.</small>`}</div>
+  </section>`;
+}
+function assignmentFileLink(submission, assignmentId, studentUid) {
+  if (assignmentFileExpired(submission)) {
+    return `<span class="muted">Archivo eliminado por retención (30 días).</span>`;
+  }
+  if (submission?.storageProvider === "supabase" && submission.filePath) {
+    return `<button type="button" class="btn secondary small" data-action="download-assignment-file" data-id="${esc(assignmentId)}" data-uid="${esc(studentUid)}" data-assignment-file-download>${esc(submission.fileName || "Descargar archivo")} ↓</button>`;
+  }
+  const safeUrl = safeHttpsUrl(submission?.fileUrl || "");
+  return safeUrl ? `<a class="btn secondary small" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(submission.fileName || "Descargar archivo")} ↗</a>` : "";
+}
+function assignmentFileExpired(submission) {
+  if (submission?.storageProvider !== "supabase" || !submission.filePath) return false;
+  const uploadedAt = submission.fileUploadedAt?.toDate?.();
+  return uploadedAt instanceof Date && Date.now() - uploadedAt.getTime() >= assignmentFileRetentionMs;
+}
+function assignmentFileDeleteAction(submission, assignmentId, studentUid) {
+  if (!submission?.filePath || submission.fileDeletedAt || assignmentFileExpired(submission)) return "";
+  return `<button type="button" class="btn ghost small" data-action="delete-assignment-file" data-id="${esc(assignmentId)}" data-uid="${esc(studentUid)}">Confirmar descarga y eliminar archivo</button>`;
+}
+async function dashboardAssignmentCards(assignments) {
+  const today = localDateKey();
+  const visible = state.calendarSelectedDate
+    ? assignments.filter(item => item.dueDate === state.calendarSelectedDate)
+    : assignments.filter(item => item.dueDate >= today).slice(0, 6);
+  const cards = await Promise.all(visible.map(async item => {
+    const date = parseDateKey(item.dueDate);
+    const submittedSnap = isAdmin() ? null : await getDoc(doc(db, "assignments", item.id, "submissions", state.user.uid));
+    const submission = isAdmin() ? null : submittedSnap.exists() ? submittedSnap.data() : null;
+    const expired = item.dueDate < today;
+    const typeLabel = item.type === "exam" ? "Prueba" : "Trabajo";
+    const submissionList = isAdmin()
+      ? `<div class="assignment-submissions"><button type="button" class="link-button" data-action="load-assignment-submissions" data-id="${esc(item.id)}" aria-expanded="false">Ver entregas recibidas</button><div class="assignment-submission-list" hidden></div></div>`
+      : `<div class="assignment-student-status">${submission
+        ? `<span class="badge green">Entrega enviada</span><small>Último envío: ${esc(shortDate(submission.updatedAt))}</small>${submission.fileDeletedAt ? `<small>El profesor eliminó el archivo después de confirmar su descarga.</small>` : assignmentFileExpired(submission) ? `<small>El archivo se eliminó automáticamente después de 30 días.</small>` : ""}<div class="row-actions">${assignmentFileLink(submission, item.id, state.user.uid)}${submission.link ? resourceLink(submission.link) : ""}</div>`
+        : `<span class="badge orange">${expired ? "Plazo vencido" : "Pendiente"}</span>`}</div>`;
+    const studentAction = !isAdmin() && !expired
+      ? `<div class="assignment-card-action"><button type="button" class="btn small" data-action="toggle-assignment-form" data-id="${esc(item.id)}" data-submitted="${submission ? "true" : "false"}" aria-expanded="false">${submission ? "Actualizar entrega" : "Entregar"}</button></div>
+        <form class="assignment-delivery-form" data-form="assignment-submit" data-id="${esc(item.id)}" enctype="multipart/form-data" hidden>
+          <label class="field"><span>Foto o documento (opcional)</span><input type="file" name="file" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,application/pdf,application/msword,application/rtf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.oasis.opendocument.text,text/plain,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.pdf,.doc,.docx,.odt,.rtf,.txt,.xls,.xlsx,.ppt,.pptx"><small>Fotos, PDF, Word, Excel, PowerPoint, ODT, RTF o texto · máximo 20 MB.</small></label>
+          <label class="field"><span>Enlace seguro (opcional)</span><input type="url" name="link" maxlength="2048" placeholder="https://..."><small>Puedes enviar un archivo, un enlace HTTPS o ambos.</small></label>
+          ${submission ? `<small>Al enviar de nuevo, se reemplazará tu entrega anterior.</small>` : ""}
+          <button type="submit" class="btn small">Enviar entrega</button>
+        </form>`
+      : "";
+    const monthShort = date.toLocaleDateString("es-CL", { month: "short" }).replace(".", "");
+    return `<article class="assignment-card">
+      <div class="assignment-date"><small>PLAZO</small><strong>${date.getDate()}</strong><span>${esc(monthShort)}</span></div>
+      <div class="assignment-card-main"><div class="assignment-card-title"><span class="badge">${typeLabel}</span><small>${esc(assignmentDateLabel(item.dueDate))}</small></div><h3>${esc(item.title || "Actividad sin título")}</h3>${item.description ? `<p class="pre">${esc(item.description)}</p>` : ""}${submissionList}</div>
+      ${isAdmin() ? "" : `${studentAction}`}
+    </article>`;
+  }));
+  const selectedLabel = state.calendarSelectedDate ? assignmentDateLabel(state.calendarSelectedDate) : "Próximas fechas";
+  return `<section class="assignment-feed"><div class="panel assignment-list-panel">
+    <div class="assignment-list-heading"><div><span class="badge">${state.calendarSelectedDate ? "DÍA SELECCIONADO" : "AGENDA"}</span><h2>${esc(selectedLabel)}</h2></div><small>${visible.length} actividad${visible.length === 1 ? "" : "es"}</small></div>
+    <div class="assignment-card-list">${cards.length ? cards.join("") : empty(state.calendarSelectedDate ? "Sin actividades en este día" : "No hay fechas próximas", state.calendarSelectedDate ? "Elige otro día del calendario para consultar sus entregas." : "Las nuevas pruebas y trabajos aparecerán aquí.")}</div>
+  </div></section>`;
+}
+async function assignmentDashboard(assignments) {
+  const createForm = isAdmin() ? `<section class="panel assignment-create-panel">
+    <div><span class="badge">NUEVA ACTIVIDAD</span><h2>Programa una entrega</h2><p>Elige el tipo y la fecha límite. La actividad aparecerá en el calendario de tus alumnos.</p></div>
+    <form class="form-grid" data-form="assignment-create">
+      <div class="assignment-create-fields">${field("Título", "title", "", { required: true, maxlength: 120 })}
+        <div class="field"><label for="assignment-type">Tipo de actividad</label><select id="assignment-type" name="type"><option value="work">Trabajo</option><option value="exam">Prueba</option></select></div>
+        ${field("Fecha de entrega", "dueDate", localDateKey(), { type: "date", required: true, min: localDateKey() })}</div>
+      ${field("Indicaciones para el alumno (opcional)", "description", "", { textarea: true, maxlength: 1500 })}
+      <div><button type="submit" class="btn">Agregar al calendario →</button></div>
+    </form>
+  </section>` : "";
+  return `<section class="assignment-dashboard" aria-label="Calendario de pruebas y trabajos">
+    ${createForm}
+    <div class="assignment-overview">${dashboardCalendar(assignments)}${await dashboardAssignmentCards(assignments)}</div>
+  </section>`;
+}
 async function dashboard() {
-  const [courses, curriculumSnap] = await Promise.all([
+  const [courses, curriculumSnap, assignmentItems, announcementSnap] = await Promise.all([
     isAdmin() ? getCourses() : Promise.resolve(state.studentAccess.courses),
-    getDoc(doc(db, "settings", "curriculum"))
+    getDoc(doc(db, "settings", "curriculum")),
+    getDashboardAssignments(),
+    getDocs(collection(db, "announcements"))
   ]);
   const mine = isAdmin() ? [] : state.studentAccess.available;
   const curriculum = curriculumSnap.exists() ? curriculumSnap.data() : null;
-  const announcements = byNewest(docs(await getDocs(collection(db, "announcements")))).slice(0, 3);
+  const announcements = byNewest(docs(announcementSnap)).slice(0, 3);
   return `${pageHead(`Hola, ${state.profile.name.split(" ")[0]} 👋`, isAdmin() ? "Administra los cursos y la comunidad de tu aula." : "Tu aprendizaje comienza aquí.")}
     <div class="hero"><div><span class="badge">${isAdmin() ? "ADMINISTRACIÓN DEL AULA" : "TU AULA, A TU RITMO"}</span><h2>${isAdmin() ? "Tu aula, organizada en un solo lugar." : "Un buen día para aprender algo nuevo."}</h2><p>${isAdmin() ? "Gestiona los cursos, revisa las novedades y acompaña a tus alumnos." : "Explora tus cursos, sigue tu progreso y descubre todo lo que puedes lograr."}</p>${isAdmin() ? "" : `<button class="btn secondary hero-courses" data-action="navigate" data-page="my-courses">Ver Cursos disponibles →</button>`}</div><div class="hero-symbol">✳</div></div>
     ${isAdmin() ? "" : `<section class="panel curriculum-panel"><span class="badge">MALLA CURRICULAR</span><h2>${esc(curriculum?.title || "Plan de formación")}</h2><div class="rich-content">${richContent(curriculum?.body || "El administrador aún no ha publicado la malla curricular.", curriculum?.bodyHtml)}</div></section>`}
     <div class="stats"><div class="stat"><span class="stat-icon">▣</span><div><strong>${isAdmin() ? courses.length : mine.length}</strong><small>${isAdmin() ? "Cursos administrados" : "Mis cursos"}</small></div></div><div class="stat"><span class="stat-icon">▦</span><div><strong>${isAdmin() ? courses.filter(c => c.published).length : mine.length}</strong><small>Cursos disponibles</small></div></div><div class="stat"><span class="stat-icon">◉</span><div><strong>${announcements.length}</strong><small>Anuncios recientes</small></div></div></div>
+    ${await assignmentDashboard(assignmentItems)}
     ${isAdmin() ? "" : `<div class="section-head"><h2>Continúa aprendiendo</h2><button class="link-button" data-action="navigate" data-page="my-courses">Ver mis cursos →</button></div>
     ${mine.length ? `<div class="cards">${mine.slice(0, 3).map(c => courseCard(c, true)).join("")}</div>` : `<div class="panel">${empty("Aún no tienes cursos habilitados", "Explora el catálogo y consulta el acceso dentro del curso que te interesa.")}<div style="text-align:center"><button class="btn secondary" data-action="navigate" data-page="catalog">Explorar cursos</button></div></div>`}`}
     <div class="section-head"><h2>Novedades del aula</h2><button class="link-button" data-action="navigate" data-page="announcements">Ver todos →</button></div>
@@ -654,8 +1025,13 @@ function startExamCountdown(exam) {
 async function adminPage() {
   if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
   const courses = await ensureCourseStats(await getCourses());
-  const users = docs(await getDocs(collection(db, "users")));
+  const [usersSnap, assignmentItems] = await Promise.all([
+    getDocs(collection(db, "users")),
+    getDashboardAssignments()
+  ]);
+  const users = docs(usersSnap);
   return `${pageHead("Administración", "Gestiona el contenido y la comunidad de tu aula.", `<button class="btn secondary" data-action="navigate" data-page="settings">⚙ Configuración</button>`)}
+    ${await assignmentDashboard(assignmentItems)}
     <div class="stats"><div class="stat"><span class="stat-icon">▦</span><div><strong>${courses.length}</strong><small>Cursos creados</small></div></div><div class="stat"><span class="stat-icon">♙</span><div><strong>${users.length}</strong><small>Usuarios registrados</small></div></div></div>
     <div class="section-head"><h2>Cursos</h2><button class="btn small" data-action="edit-course">+ Crear curso</button></div>
     <div class="panel rows">${courses.length ? courses.map(c => `<div class="row"><div><h3>${esc(c.title)}</h3><p>${c.published ? "Publicado" : "Borrador"}</p><div class="rich-content muted">${richContent(c.description || "Sin descripción", c.descriptionHtml)}</div></div><div class="row-actions"><button class="btn secondary small" data-action="manage-course" data-id="${esc(c.id)}">Gestionar contenido</button><button class="btn ghost small" data-action="edit-course" data-id="${esc(c.id)}">Editar</button></div></div>`).join("") : empty("Aún no hay cursos", "Crea el primer curso para comenzar.")}</div>`;
@@ -914,11 +1290,37 @@ async function render() {
 }
 
   installRichEditor(root, report);
+  root.addEventListener("keydown", event => {
+    if (event.key === "Escape" && root.querySelector(".public-header.menu-open")) {
+      setMobileNavigationOpen(false);
+    }
+  });
   root.addEventListener("click", async event => {
+    if (event.target.closest(".public-nav a") && root.querySelector(".public-header.menu-open")) {
+      setMobileNavigationOpen(false);
+    }
     const button = event.target.closest("[data-action]");
     if (!button) return;
-    const { action, id, page, tab, kind, role } = button.dataset;
+    const { action, id, page, tab, kind, role, offset, date } = button.dataset;
     try {
+      if (action === "public-menu-toggle") {
+        const header = root.querySelector(".public-header");
+        setMobileNavigationOpen(!header?.classList.contains("menu-open"));
+        return;
+      }
+      if (action === "public-menu-close") {
+        setMobileNavigationOpen(false);
+        return;
+      }
+      if (action === "public-login") {
+        if (root.querySelector(".public-header.menu-open")) setMobileNavigationOpen(false);
+        renderAuth();
+        return;
+      }
+      if (action === "public-home") {
+        renderPublicHome();
+        return;
+      }
       if (action.startsWith("auth-")) {
         renderAuth(action.slice(5));
         return;
@@ -932,6 +1334,96 @@ async function render() {
         state.exam = null;
         state.profileEditing = false;
         state.page = page;
+      } else if (action === "calendar-month") {
+        if (!["-1", "1"].includes(offset)) throw new Error("El cambio de mes solicitado no es válido.");
+        const [year, month] = (state.calendarMonth || calendarMonthKey()).split("-").map(Number);
+        state.calendarMonth = calendarMonthKey(new Date(year, month - 1 + Number(offset), 1, 12));
+        state.calendarSelectedDate = "";
+      } else if (action === "calendar-date") {
+        if (!parseDateKey(date)) throw new Error("La fecha seleccionada no es válida.");
+        state.calendarSelectedDate = state.calendarSelectedDate === date ? "" : date;
+      } else if (action === "calendar-clear") {
+        state.calendarSelectedDate = "";
+      } else if (action === "toggle-assignment-form") {
+        if (isAdmin()) throw new Error("Solo los alumnos pueden entregar actividades.");
+        const form = button.closest(".assignment-card")?.querySelector(".assignment-delivery-form");
+        if (!form) throw new Error("No se encontró el formulario de entrega.");
+        form.hidden = !form.hidden;
+        button.textContent = form.hidden ? (button.dataset.submitted === "true" ? "Actualizar entrega" : "Entregar") : "Cancelar";
+        button.setAttribute("aria-expanded", String(!form.hidden));
+        if (!form.hidden) form.querySelector('input[type="file"]')?.focus();
+        return;
+      } else if (action === "load-assignment-submissions") {
+        if (!isAdmin()) throw new Error("Solo el profesor puede revisar las entregas.");
+        const card = button.closest(".assignment-card");
+        const list = card?.querySelector(".assignment-submission-list");
+        if (!list) throw new Error("No se encontró la lista de entregas.");
+        button.disabled = true;
+        try {
+          const snapshot = await getDocs(collection(db, "assignments", id, "submissions"));
+          const submissions = docs(snapshot);
+          list.innerHTML = submissions.length
+            ? submissions.map(entry => `<article><strong>${esc(entry.userName || "Alumno")}</strong><small>${esc(shortDate(entry.updatedAt))}</small><div class="row-actions">${assignmentFileLink(entry, id, entry.id)}${entry.link ? resourceLink(entry.link) : ""}</div>${assignmentFileDeleteAction(entry, id, entry.id)}${entry.fileDeletedAt ? `<small class="muted">Archivo eliminado después de confirmar su descarga.</small>` : assignmentFileExpired(entry) ? `<small class="muted">Archivo eliminado automáticamente después de 30 días.</small>` : ""}</article>`).join("")
+            : empty("Aún no hay entregas", "Las entregas de los alumnos aparecerán aquí.");
+          list.hidden = false;
+          button.textContent = `Actualizar entregas (${submissions.length})`;
+          button.setAttribute("aria-expanded", "true");
+        } finally {
+          button.disabled = false;
+        }
+        return;
+      } else if (action === "download-assignment-file") {
+        const studentUid = button.dataset.uid || state.user?.uid;
+        if (!isAdmin() && studentUid !== state.user?.uid) throw new Error("Solo puedes descargar tus propias entregas.");
+        const result = await requestAssignmentFile({ operation: "download", assignmentId: id, studentUid });
+        if (typeof result.url !== "string") throw new Error("El servicio no devolvió una dirección de descarga.");
+        const downloadUrl = new URL(result.url, `${supabaseConfig.url}/`);
+        if (downloadUrl.origin !== new URL(supabaseConfig.url).origin || downloadUrl.protocol !== "https:") {
+          throw new Error("El servicio devolvió una dirección de descarga no válida.");
+        }
+        window.location.assign(downloadUrl.href);
+        return;
+      } else if (action === "delete-assignment-file") {
+        if (!isAdmin()) throw new Error("Solo el profesor puede eliminar archivos revisados.");
+        const studentUid = button.dataset.uid;
+        if (!studentUid) throw new Error("No se pudo identificar al alumno de esta entrega.");
+        if (!confirm("¿Ya descargaste y guardaste este archivo? Se eliminará permanentemente de Supabase Storage.")) return;
+        button.disabled = true;
+        const submissionRef = doc(db, "assignments", id, "submissions", studentUid);
+        const submissionSnap = await getDoc(submissionRef);
+        if (!submissionSnap.exists()) throw new Error("La entrega ya no está disponible.");
+        const submission = submissionSnap.data();
+        const expectedPrefix = `assignment-submissions/${id}/${studentUid}/`;
+        const path = submission.filePath || "";
+        if (!path.startsWith(expectedPrefix) || path.includes("..") || path.includes("\\")) {
+          throw new Error("La ruta del archivo no corresponde a esta entrega.");
+        }
+        if (submission.storageProvider === "supabase") {
+          await requestAssignmentFile({ operation: "delete-after-download", assignmentId: id, studentUid });
+        } else if (!submission.storageProvider || submission.storageProvider === "firebase") {
+          await removeStoredFile(path);
+        } else {
+          throw new Error("El proveedor del archivo no es válido.");
+        }
+        try {
+          await updateDoc(submissionRef, {
+            filePath: deleteField(),
+            storageProvider: deleteField(),
+            fileUrl: deleteField(),
+            fileName: deleteField(),
+            fileSize: deleteField(),
+            fileUploadedAt: deleteField(),
+            fileDeletedAt: serverTimestamp()
+          });
+        } catch (error) {
+          console.error("The file was removed, but the submission metadata could not be updated.", error);
+          throw new Error("El archivo se eliminó, pero no se pudo actualizar el registro de la entrega. Recarga la página y revisa Firestore.");
+        }
+        const article = button.closest("article");
+        article?.querySelector("[data-assignment-file-download]")?.remove();
+        button.remove();
+        notify("Archivo eliminado después de confirmar la descarga.");
+        return;
       } else if (action === "open-course") {
         state.exam = null;
         state.course = id;
@@ -1336,7 +1828,11 @@ async function render() {
     event.preventDefault();
     const form = event.target;
     const button = form.querySelector('button[type="submit"], button:not([type])');
-    if (button) button.disabled = true;
+    const buttonLabel = button?.textContent;
+    if (button) {
+      button.disabled = true;
+      if (form.dataset.form === "assignment-submit") button.textContent = "Enviando entrega...";
+    }
     try {
       readRichFields(form);
       const data = new FormData(form);
@@ -1366,6 +1862,123 @@ async function render() {
           notify("Si el correo está registrado, recibirás instrucciones para recuperar tu acceso.");
           renderAuth("login");
           break;
+        case "assignment-create": {
+          if (!isAdmin()) throw new Error("Solo el profesor puede programar actividades.");
+          const title = data.get("title").trim();
+          const type = data.get("type");
+          const dueDate = data.get("dueDate");
+          const description = data.get("description").trim();
+          if (!title || title.length > 120) throw new Error("Escribe un título de hasta 120 caracteres.");
+          if (!["work", "exam"].includes(type)) throw new Error("Selecciona Trabajo o Prueba.");
+          if (!parseDateKey(dueDate) || dueDate < localDateKey()) throw new Error("Elige una fecha válida de hoy en adelante.");
+          if (description.length > 1500) throw new Error("Las indicaciones no pueden superar los 1500 caracteres.");
+          await addDoc(collection(db, "assignments"), {
+            title, type, dueDate, description, createdBy: state.user.uid,
+            createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+          });
+          state.calendarMonth = dueDate.slice(0, 7);
+          state.calendarSelectedDate = dueDate;
+          notify("Actividad programada y añadida al calendario de los alumnos.");
+          await render();
+          break;
+        }
+        case "assignment-submit": {
+          if (isAdmin()) throw new Error("Solo los alumnos pueden entregar actividades.");
+          const assignmentSnap = await getDoc(doc(db, "assignments", form.dataset.id));
+          if (!assignmentSnap.exists()) throw new Error("Esta actividad ya no está disponible.");
+          const assignment = assignmentSnap.data();
+          if (!parseDateKey(assignment.dueDate) || assignment.dueDate < localDateKey()) throw new Error("El plazo de entrega ya venció.");
+          const selectedFile = data.get("file");
+          const file = selectedFile instanceof File && selectedFile.name ? selectedFile : null;
+          const inputLink = data.get("link").trim();
+          const link = inputLink ? safeHttpsUrl(inputLink) : "";
+          if (inputLink && !link) throw new Error("El enlace debe comenzar con https:// y ser válido.");
+          if (!file && !link) throw new Error("Adjunta una fotografía o documento, o pega un enlace seguro.");
+          if (file) {
+            const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+            const allowedExtensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".xls", ".xlsx", ".ppt", ".pptx"];
+            if (!allowedExtensions.includes(extension)) throw new Error("Ese tipo de archivo no está permitido.");
+            if (file.size > 20 * 1024 * 1024) throw new Error("El archivo debe pesar como máximo 20 MB.");
+          }
+          const submissionRef = doc(db, "assignments", form.dataset.id, "submissions", state.user.uid);
+          const previousSnap = await getDoc(submissionRef);
+          const previous = previousSnap.exists() ? previousSnap.data() : null;
+          const pathPrefix = `assignment-submissions/${form.dataset.id}/${state.user.uid}/`;
+          const previousPath = previous?.filePath || "";
+          if (previousPath && !previousPath.startsWith(pathPrefix)) throw new Error("La ruta del archivo anterior no es válida. Contacta al profesor.");
+          let filePath = "";
+          try {
+            if (file) {
+              const signedUpload = await requestAssignmentFile({
+                operation: "create-upload",
+                assignmentId: form.dataset.id,
+                fileName: file.name,
+                fileType: file.type,
+                fileSize: file.size
+              });
+              filePath = signedUpload.path;
+              const { error } = await supabaseClient.storage.from("entregas-alumnos").uploadToSignedUrl(
+                signedUpload.path,
+                signedUpload.token,
+                file,
+                { contentType: signedUpload.contentType }
+              );
+              if (error) throw error;
+            }
+            await setDoc(submissionRef, {
+              userId: state.user.uid,
+              userName: state.profile.name,
+              link,
+              ...(file
+                ? {
+                  filePath, storageProvider: "supabase", fileName: file.name, fileSize: file.size,
+                  fileUploadedAt: serverTimestamp(), fileUrl: deleteField()
+                }
+                : {
+                  filePath: deleteField(), storageProvider: deleteField(), fileUrl: deleteField(),
+                  fileName: deleteField(), fileSize: deleteField(), fileUploadedAt: deleteField()
+                }),
+              fileDeletedAt: deleteField(),
+              createdAt: previous?.createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+          } catch (error) {
+            if (filePath) {
+              try {
+                await requestAssignmentFile({
+                  operation: "discard-upload",
+                  assignmentId: form.dataset.id,
+                  path: filePath
+                });
+              } catch (cleanupError) {
+                console.error("No se pudo limpiar el archivo de una entrega fallida.", cleanupError);
+              }
+            }
+            throw error;
+          }
+          let cleanupFailed = false;
+          if (previousPath && previousPath !== filePath) {
+            try {
+              if (previous?.storageProvider === "supabase") {
+                await requestAssignmentFile({
+                  operation: "discard-upload",
+                  assignmentId: form.dataset.id,
+                  path: previousPath
+                });
+              } else {
+                await removeStoredFile(previousPath);
+              }
+            } catch (error) {
+              console.error("No se pudo eliminar el archivo anterior de la entrega.", error);
+              cleanupFailed = true;
+            }
+          }
+          notify(cleanupFailed
+            ? "Entrega guardada, pero no se pudo quitar el archivo anterior."
+            : "Entrega enviada. El profesor podrá revisarla.", cleanupFailed);
+          await render();
+          break;
+        }
         case "payment-settings": {
           const url = data.get("url").trim();
           const scope = data.get("scope");
@@ -1476,6 +2089,9 @@ async function render() {
         root.innerHTML = `<div class="loading"><p>Se creó la cuenta, pero no se pudo completar el perfil. Revisa Firebase y vuelve a iniciar sesión.</p><button class="btn secondary" data-action="logout">Cerrar sesión</button></div>`;
       }
     } finally {
-      if (button) button.disabled = false;
+      if (button) {
+        button.disabled = false;
+        if (buttonLabel !== undefined) button.textContent = buttonLabel;
+      }
     }
   });

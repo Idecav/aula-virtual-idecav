@@ -1,11 +1,46 @@
 # Aula Virtual IDECAV
 
-Aplicación web estática de IDE CAV. La autenticación, los cursos, las evaluaciones y los archivos siguen usando el proyecto Firebase existente; GitHub Pages solo publica los archivos de la interfaz.
+Aplicación web estática de IDE CAV. La autenticación, los cursos, las evaluaciones y los metadatos de las entregas usan Firebase; los archivos nuevos de las entregas se integrarán con Supabase Storage. GitHub Pages solo publica los archivos de la interfaz.
 
 ## Publicar en GitHub Pages
 
 El flujo de GitHub Actions de `.github/workflows/pages.yml` publica el contenido de la rama `main` automáticamente. En el repositorio, ve a **Settings → Pages** y selecciona **GitHub Actions** como origen si GitHub todavía no lo ha seleccionado. Cada actualización en `main` iniciará un nuevo despliegue.
 
 Después de publicar, en Firebase Console agrega el dominio de GitHub Pages (por ejemplo, `idecav.github.io`) a **Authentication → Settings → Authorized domains**. El sitio anterior en Firebase Hosting puede mantenerse activo.
+
+## Calendario y entregas
+
+Las actividades y los metadatos de cada entrega continúan en Firestore, en `assignments/{assignmentId}/submissions/{studentUid}`. Una vez desplegadas las funciones y configurada la clave pública, los archivos nuevos se guardarán en el bucket privado `entregas-alumnos` de Supabase Storage, con un máximo de 20 MB. No se habilitan políticas de acceso directo al bucket: las Edge Functions validan el ID token de Firebase y el rol guardado en `users/{uid}` antes de emitir una URL temporal de carga o descarga. El alumno solo puede operar sobre su propia ruta; el profesor puede revisar las entregas y eliminar un archivo únicamente después de confirmar su descarga.
+
+Una vez configurado el job diario, los archivos que aún estén pendientes se eliminan al cumplir 30 días. El job usa `storage.objects` solo para enumerar archivos; la eliminación se hace por la Storage API, no mediante SQL directo. Las entregas antiguas que todavía tengan `fileUrl` de Firebase siguen mostrando ese enlace hasta que se reemplacen o se eliminen.
+
+### Reglas de Firestore
+
+Las reglas completas están versionadas en `firestore.rules` y se configuran para despliegue mediante `firebase.json`. Los usuarios autenticados pueden leer actividades; solo el administrador puede crearlas o modificarlas. Cada alumno puede leer y enviar únicamente su propia entrega, mientras que el administrador puede revisar y actualizar las entregas recibidas. El rol de administrador sigue determinado por el perfil existente en `users/{uid}` y no puede modificarse desde el perfil propio.
+
+Para publicar cambios de reglas desde una terminal autenticada con Firebase CLI, ejecuta `firebase deploy --only firestore:rules --project aula-virtual-idecav`.
+
+### Configuración de Supabase
+
+`js/supabase-config.js` contiene la URL del proyecto y su clave pública `publishable`. Es información cliente, no una clave secreta. Nunca pongas una clave `secret`/`service_role` en el sitio.
+
+Enlaza el directorio `supabase/` con el proyecto `lremoyqiruuucyauvhpz` y despliega las funciones:
+
+```powershell
+supabase login
+supabase link --project-ref lremoyqiruuucyauvhpz
+supabase functions deploy assignment-files
+supabase functions deploy cleanup-assignment-files
+```
+
+La función `assignment-files` valida los tokens de Firebase directamente y consulta Firestore con el token del usuario; por eso `verify_jwt` está desactivado en el gateway de Supabase y la validación interna es obligatoria. Las funciones usan la clave privilegiada solo en el entorno servidor de Supabase.
+
+Para activar la limpieza automática:
+
+1. Crea un secreto aleatorio en **Edge Functions → Secrets**, con el nombre `ASSIGNMENT_CLEANUP_SECRET`.
+2. Guarda el mismo valor en **Database → Vault → Secrets**, con el nombre `assignment_cleanup_secret`. No lo guardes en Git ni en el sitio web.
+3. En **SQL Editor**, ejecuta `supabase/sql/schedule-assignment-cleanup.sql`.
+
+El job se ejecuta diariamente a las 07:00 UTC. El despliegue inicial y la programación están configurados, pero la integración aún no está lista para producción: publica las reglas versionadas en `firestore.rules` y prueba el flujo completo como alumno y profesor. La aplicación ha mostrado `Missing or insufficient permissions` al consultar actividades, así que verifica el acceso al calendario y a las entregas antes de habilitarlos. Si Storage o Firestore rechazan una operación, la aplicación muestra el error; no debe habilitarse acceso público al bucket para evitarlo.
 
 `js/firebase-config.js` contiene configuración cliente de Firebase, visible para los usuarios de la aplicación. No pongas contraseñas ni claves privadas en ese archivo. Limita la API key a las APIs y sitios que utiliza el proyecto desde Google Cloud Console.

@@ -1,0 +1,7 @@
+project_id = "lremoyqiruuucyauvhpz"
+
+[functions.assignment-files]
+verify_jwt = false
+
+[functions.cleanup-assignment-files]
+verify_jwt = false

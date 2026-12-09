@@ -1,0 +1,267 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    function isStudentOf(courseId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/courses/$(courseId)) &&
+        get(/databases/$(database)/documents/courses/$(courseId)).data.published == true &&
+        exists(/databases/$(database)/documents/courses/$(courseId)/enrollments/$(request.auth.uid));
+    }
+    function hasVerifiedPayment(paymentRequestId) {
+      return signedIn() &&
+        paymentRequestId is string &&
+        exists(/databases/$(database)/documents/paymentRequests/$(paymentRequestId)) &&
+        get(/databases/$(database)/documents/paymentRequests/$(paymentRequestId)).data.userId == request.auth.uid &&
+        get(/databases/$(database)/documents/paymentRequests/$(paymentRequestId)).data.status == 'paid' &&
+        get(/databases/$(database)/documents/paymentRequests/$(paymentRequestId)).data.verifiedAt is timestamp;
+    }
+    match /users/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow create: if signedIn() && request.auth.uid == uid &&
+        request.resource.data.keys().hasOnly(['name', 'email', 'role', 'address', 'phone', 'createdAt']) &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 100 &&
+        request.resource.data.email == request.auth.token.email &&
+        request.resource.data.role == 'student' &&
+        request.resource.data.address is string &&
+        request.resource.data.address.size() > 0 &&
+        request.resource.data.address.size() <= 300 &&
+        request.resource.data.phone is string &&
+        request.resource.data.phone.size() > 0 &&
+        request.resource.data.phone.size() <= 30 &&
+        request.resource.data.createdAt == request.time;
+      allow update: if isAdmin() || (
+        signedIn() && request.auth.uid == uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'address', 'phone', 'photoUrl']) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name']) ||
+          (request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['address']) ||
+          (request.resource.data.address is string && request.resource.data.address.size() <= 300)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['phone']) ||
+          (request.resource.data.phone is string && request.resource.data.phone.size() <= 30)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoUrl']) ||
+          (request.resource.data.photoUrl is string && request.resource.data.photoUrl.size() <= 200000 &&
+            (request.resource.data.photoUrl == '' || request.resource.data.photoUrl.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+'))))
+      );
+      allow delete: if isAdmin();
+    }
+    match /courses/{courseId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.published == true);
+      allow write: if isAdmin();
+      match /enrollments/{uid} {
+        allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+        allow create: if isAdmin() || (signedIn() && request.auth.uid == uid &&
+          get(/databases/$(database)/documents/users/$(uid)).data.accessAll == true &&
+          get(/databases/$(database)/documents/courses/$(courseId)).data.published == true &&
+          request.resource.data.keys().hasOnly(['userId', 'createdAt', 'completedLessons']) &&
+          request.resource.data.userId == uid &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.completedLessons == []);
+        allow update: if signedIn() && request.auth.uid == uid &&
+          isStudentOf(courseId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completedLessons']) &&
+          request.resource.data.completedLessons is list;
+        allow delete: if isAdmin();
+      }
+      match /topics/{topicId} {
+        allow read: if isAdmin() || isStudentOf(courseId);
+        allow write: if isAdmin();
+      }
+      match /resources/{resourceId} {
+        allow read: if isAdmin() || isStudentOf(courseId);
+        allow write: if isAdmin();
+      }
+      match /materials/{materialId} {
+        allow read: if isAdmin() || isStudentOf(courseId);
+        allow write: if isAdmin();
+      }
+      match /lessons/{lessonId} {
+        allow read: if isAdmin() || isStudentOf(courseId);
+        allow write: if isAdmin();
+      }
+      match /tasks/{taskId} {
+        allow read: if isAdmin() || isStudentOf(courseId);
+        allow write: if isAdmin();
+        match /submissions/{uid} {
+          allow read: if isAdmin() || (signedIn() && request.auth.uid == uid && isStudentOf(courseId));
+          allow create: if signedIn() && request.auth.uid == uid && isStudentOf(courseId) &&
+            request.resource.data.keys().hasOnly(['userId', 'userName', 'text', 'updatedAt']) &&
+            request.resource.data.userId == uid &&
+            request.resource.data.userName is string &&
+            request.resource.data.text is string &&
+            request.resource.data.text.size() > 0 &&
+            request.resource.data.text.size() <= 10000 &&
+            request.resource.data.updatedAt == request.time;
+          allow update: if isAdmin() || (
+            signedIn() && request.auth.uid == uid && isStudentOf(courseId) &&
+            !('grade' in resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt']) &&
+            request.resource.data.text is string &&
+            request.resource.data.text.size() > 0 &&
+            request.resource.data.text.size() <= 10000 &&
+            request.resource.data.updatedAt == request.time
+          );
+          allow delete: if isAdmin();
+        }
+      }
+      match /quizzes/{quizId} {
+        allow read, write: if isAdmin();
+        match /keys/{version} {
+          allow read, write: if isAdmin();
+        }
+      }
+      match /quizzes/{quizId}/attempts/{uid} {
+        allow read: if isAdmin();
+        allow write: if false;
+      }
+      match /exams/{examId} {
+        function canTakeExam() {
+          return isStudentOf(courseId) &&
+            get(/databases/$(database)/documents/courses/$(courseId)/exams/$(examId)).data.published == true;
+        }
+        function versionData(version) {
+          return get(/databases/$(database)/documents/courses/$(courseId)/exams/$(examId)/versions/$(version)).data;
+        }
+        allow read: if isAdmin() || (isStudentOf(courseId) && resource.data.published == true);
+        allow write: if isAdmin();
+        match /versions/{version} {
+          allow read: if isAdmin() || canTakeExam();
+          allow write: if isAdmin();
+        }
+        match /attempts/{uid} {
+          allow read: if isAdmin() || (signedIn() && request.auth.uid == uid && isStudentOf(courseId));
+          allow create: if isAdmin() || (signedIn() && request.auth.uid == uid && canTakeExam() &&
+            request.resource.data.keys().hasOnly(['userId', 'version', 'startedAt', 'submittedAt', 'answers', 'questionCount']) &&
+            request.resource.data.userId == uid &&
+            request.resource.data.version == get(/databases/$(database)/documents/courses/$(courseId)/exams/$(examId)).data.version &&
+            request.resource.data.startedAt == request.time &&
+            request.resource.data.submittedAt == null &&
+            request.resource.data.answers == [] &&
+            request.resource.data.questionCount == versionData(request.resource.data.version).questionCount);
+          allow update: if isAdmin() || (signedIn() && request.auth.uid == uid && canTakeExam() &&
+            resource.data.submittedAt == null &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers', 'submittedAt']) &&
+            request.resource.data.submittedAt == request.time &&
+            request.resource.data.answers is list &&
+            request.resource.data.answers.size() == resource.data.questionCount &&
+            request.resource.data.answers.hasOnly([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) &&
+            request.time <= resource.data.startedAt + duration.value(versionData(resource.data.version).durationMillis, 'ms'));
+          allow delete: if isAdmin();
+        }
+      }
+    }
+    match /assignments/{assignmentId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+
+      match /submissions/{uid} {
+        function validStudentSubmission() {
+          return signedIn() &&
+            request.auth.uid == uid &&
+            exists(/databases/$(database)/documents/assignments/$(assignmentId)) &&
+            get(/databases/$(database)/documents/users/$(uid)).data.role == 'student' &&
+            request.resource.data.keys().hasAll(['userId', 'userName', 'link', 'createdAt', 'updatedAt']) &&
+            request.resource.data.keys().hasOnly([
+              'userId', 'userName', 'link', 'filePath', 'storageProvider',
+              'fileName', 'fileSize', 'fileUploadedAt', 'createdAt', 'updatedAt'
+            ]) &&
+            request.resource.data.userId == uid &&
+            request.resource.data.userName is string &&
+            request.resource.data.userName.size() > 0 &&
+            request.resource.data.userName.size() <= 100 &&
+            request.resource.data.link is string &&
+            request.resource.data.link.size() <= 2048 &&
+            (request.resource.data.link == '' || request.resource.data.link.matches('^https://.+')) &&
+            request.resource.data.updatedAt == request.time &&
+            (!('filePath' in request.resource.data) ||
+              (request.resource.data.filePath is string &&
+                request.resource.data.filePath.matches('^assignment-submissions/' + assignmentId + '/' + uid + '/[A-Za-z0-9._-]+$') &&
+                request.resource.data.storageProvider == 'supabase' &&
+                request.resource.data.fileName is string &&
+                request.resource.data.fileName.size() > 0 &&
+                request.resource.data.fileName.size() <= 255 &&
+                request.resource.data.fileSize is int &&
+                request.resource.data.fileSize > 0 &&
+                request.resource.data.fileSize <= 20971520 &&
+                request.resource.data.fileUploadedAt == request.time));
+        }
+        allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+        allow create: if validStudentSubmission() &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isAdmin() || (validStudentSubmission() &&
+          request.resource.data.createdAt == resource.data.createdAt);
+        allow delete: if isAdmin();
+      }
+    }
+    match /announcements/{announcementId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn() &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'student' &&
+          hasVerifiedPayment(request.resource.data.paymentRequestId) &&
+          request.resource.data.keys().hasOnly(['userId', 'userName', 'paymentRequestId', 'body', 'createdAt']) &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.userName == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.name &&
+          request.resource.data.body is string &&
+          request.resource.data.body.size() > 0 &&
+          request.resource.data.body.size() <= 1000 &&
+          request.resource.data.createdAt == request.time;
+        allow update: if isAdmin();
+        allow delete: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      }
+    }
+    match /settings/payment {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /settings/curriculum {
+      allow read: if signedIn();
+      allow write: if isAdmin() &&
+        request.resource.data.keys().hasOnly(['title', 'body', 'bodyHtml', 'updatedAt', 'updatedBy']) &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() > 0 &&
+        request.resource.data.title.size() <= 100 &&
+        request.resource.data.body is string &&
+        request.resource.data.body.size() <= 10000 &&
+        (!('bodyHtml' in request.resource.data) ||
+          (request.resource.data.bodyHtml is string && request.resource.data.bodyHtml.size() <= 200000)) &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.updatedBy == request.auth.uid;
+    }
+    match /paymentRequests/{requestId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if signedIn() &&
+        request.resource.data.keys().hasOnly(['userId', 'reference', 'courseId', 'scope', 'amount', 'status', 'createdAt']) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.reference is string &&
+        request.resource.data.reference.matches('[A-Z0-9_-]{5,64}') &&
+        request.resource.data.amount == 15000 &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.createdAt == request.time &&
+        exists(/databases/$(database)/documents/settings/payment) &&
+        get(/databases/$(database)/documents/settings/payment).data.url is string &&
+        get(/databases/$(database)/documents/settings/payment).data.url.size() > 0 &&
+        request.resource.data.scope == get(/databases/$(database)/documents/settings/payment).data.scope &&
+        ((request.resource.data.scope == 'all' && request.resource.data.courseId == '') ||
+         (request.resource.data.scope == 'course' && request.resource.data.courseId is string &&
+          request.resource.data.courseId.size() > 0 &&
+          exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId)) &&
+          get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.published == true));
+      allow update, delete: if isAdmin();
+    }
+    match /paymentReceipts/{reference} {
+      allow read, write: if isAdmin();
+    }
+  }
+}
