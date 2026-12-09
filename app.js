@@ -1,0 +1,1481 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {
+  getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword,
+  signOut, updateProfile, sendPasswordResetEmail
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {
+  getFirestore, collection, doc, getDoc, getDocs, getCountFromServer, addDoc, setDoc, updateDoc,
+  query, where, onSnapshot, serverTimestamp, deleteDoc, deleteField, runTransaction, writeBatch
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import {
+  getStorage, ref as storageRef, deleteObject
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js";
+import { firebaseConfig } from "./js/firebase-config.js";
+import { escapeHtml as esc, richField, richContent, richPayload, readRichFields, installRichEditor } from "./js/rich-text.js";
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const root = document.querySelector("#app");
+const toastRoot = document.querySelector("#toast");
+const state = { user: null, profile: null, page: "dashboard", course: null, tab: "topics", registering: false, profileEditing: false, pendingPayments: null, studentAccess: null };
+let renderVersion = 0;
+let toastTimer;
+let stopPaymentListener = null;
+
+const docs = snap => snap.docs.map(item => ({ ...item.data(), id: item.id }));
+const courseRef = id => doc(db, "courses", id);
+const courseCollection = (id, name) => collection(db, "courses", id, name);
+const isAdmin = () => state.profile?.role === "admin";
+const shortDate = value => value?.toDate ? value.toDate().toLocaleDateString("es-ES") : "Sin fecha";
+const sorted = items => items.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.title || "").localeCompare(b.title || ""));
+const byNewest = items => items.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+const field = (label, name, value = "", options = {}) => options.richText ? richField(label, name, value, options) : `<div class="field"><label for="${esc(options.id || name)}">${esc(label)}</label>${options.textarea
+  ? `<textarea id="${esc(options.id || name)}" name="${esc(name)}" ${options.required ? "required" : ""} ${options.disabled ? "disabled" : ""} ${options.maxlength ? `maxlength="${options.maxlength}"` : ""}>${esc(value)}</textarea>`
+  : `<input id="${esc(options.id || name)}" name="${esc(name)}" type="${options.type || "text"}" value="${esc(value)}" ${options.required ? "required" : ""} ${options.disabled ? "disabled" : ""} ${options.min !== undefined ? `min="${options.min}"` : ""} ${options.max !== undefined ? `max="${options.max}"` : ""} ${options.maxlength ? `maxlength="${options.maxlength}"` : ""}>`}</div>`;
+const empty = (title, text) => `<div class="empty"><span aria-hidden="true">✦</span><strong>${esc(title)}</strong>${esc(text)}</div>`;
+const pageHead = (title, subtitle, action = "", subtitleHtml = "") => `<div class="page-head"><div><h1>${esc(title)}</h1><div class="rich-content muted">${richContent(subtitle, subtitleHtml)}</div></div>${action}</div>`;
+const back = (action, label = "Volver") => `<button class="btn ghost small" data-action="${action}">← ${esc(label)}</button>`;
+const resourceLink = url => {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return `<a class="btn secondary small" href="${esc(parsed.href)}" target="_blank" rel="noopener noreferrer">Abrir recurso ↗</a>`;
+    }
+  } catch { /* No se muestran enlaces inválidos. */ }
+  return "";
+};
+const avatar = (name, photoUrl, size = "") => photoUrl
+  ? `<img class="avatar ${size}" src="${esc(photoUrl)}" alt="Foto de ${esc(name)}">`
+  : `<div class="avatar ${size}">${esc((name || "U").slice(0, 1).toUpperCase())}</div>`;
+const fileSize = bytes => bytes >= 1024 * 1024
+  ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  : `${Math.ceil((bytes || 0) / 1024)} KB`;
+const examRef = (courseId, examId) => doc(db, "courses", courseId, "exams", examId);
+const examKeyRef = (courseId, examId, version) => doc(db, "courses", courseId, "quizzes", examId, "keys", version);
+const examVersionRef = (courseId, examId, version) => doc(examRef(courseId, examId), "versions", version);
+const examAttemptRef = (courseId, examId, uid) => doc(examRef(courseId, examId), "attempts", uid);
+
+function examVersion(quiz) {
+  if (!Array.isArray(quiz.questions) || !quiz.questions.length) throw new Error("La prueba no tiene preguntas.");
+  const timeLimit = quiz.timeLimit || 30;
+  const durationMillis = Math.round(timeLimit * 60000);
+  if (!Number.isSafeInteger(durationMillis) || durationMillis <= 0) throw new Error("El tiempo de la prueba no es válido.");
+  return {
+    questions: quiz.questions.map(q => ({ question: q.question, options: q.options })),
+    questionCount: quiz.questions.length,
+    timeLimit, durationMillis
+  };
+}
+function writeExamPublication(batch, courseId, examId, quiz, migrationComplete = true) {
+  const version = crypto.randomUUID();
+  batch.set(examVersionRef(courseId, examId, version), examVersion(quiz));
+  batch.set(examKeyRef(courseId, examId, version), { questions: quiz.questions });
+  batch.set(examRef(courseId, examId), {
+    title: quiz.title, description: quiz.description || "", descriptionHtml: quiz.descriptionHtml || "", order: quiz.order || 0,
+    timeLimit: quiz.timeLimit || 30, questionCount: quiz.questions.length,
+    published: migrationComplete && quiz.published === true, version, migrationComplete
+  });
+}
+async function migrateExam(courseId, examId) {
+  if (!isAdmin()) throw new Error("Solo el administrador puede preparar las pruebas.");
+  const privateRef = doc(db, "courses", courseId, "quizzes", examId);
+  const needsMigration = await runTransaction(db, async transaction => {
+    const [quiz, published] = await Promise.all([transaction.get(privateRef), transaction.get(examRef(courseId, examId))]);
+    if (!quiz.exists()) throw new Error("La prueba ya no existe.");
+    if (published.exists() && published.data().migrationComplete === true) return false;
+    if (!published.exists()) {
+      writeExamPublication(transaction, courseId, examId, quiz.data(), false);
+    }
+    return true;
+  });
+  if (!needsMigration) return;
+  const legacy = docs(await getDocs(collection(privateRef, "attempts")));
+  for (const attempt of legacy) {
+    await runTransaction(db, async transaction => {
+      const target = examAttemptRef(courseId, examId, attempt.id);
+      const [current, quiz] = await Promise.all([transaction.get(target), transaction.get(privateRef)]);
+      if (current.exists()) return;
+      if (!quiz.exists()) throw new Error("La prueba ya no existe.");
+      const questions = attempt.questions || quiz.data().questions;
+      const timeLimit = (attempt.expiresAt.toMillis() - attempt.startedAt.toMillis()) / 60000;
+      const version = crypto.randomUUID();
+      transaction.set(examVersionRef(courseId, examId, version), examVersion({ questions, timeLimit }));
+      transaction.set(examKeyRef(courseId, examId, version), { questions });
+      const record = {
+        userId: attempt.id, version, startedAt: attempt.startedAt,
+        submittedAt: attempt.submittedAt || null, answers: attempt.answers || [],
+        questionCount: questions.length
+      };
+      if (attempt.submittedAt && Number.isInteger(attempt.score)) {
+        record.score = attempt.score;
+        record.gradedAt = attempt.submittedAt;
+      }
+      transaction.set(target, record);
+    });
+  }
+  await runTransaction(db, async transaction => {
+    const [quiz, published] = await Promise.all([transaction.get(privateRef), transaction.get(examRef(courseId, examId))]);
+    if (!quiz.exists() || !published.exists()) throw new Error("La prueba ya no existe.");
+    if (published.data().migrationComplete !== true) {
+      transaction.update(examRef(courseId, examId), { published: quiz.data().published === true, migrationComplete: true });
+    }
+  });
+}
+async function listStudentExams(courseId) {
+  const exams = docs(await getDocs(query(collection(db, "courses", courseId, "exams"), where("published", "==", true))));
+  return sorted(await Promise.all(exams.map(async exam => {
+    const snap = await getDoc(examAttemptRef(courseId, exam.id, state.user.uid));
+    const attempt = snap.exists() ? snap.data() : null;
+    let expiresAt = null;
+    if (attempt) {
+      const version = await getDoc(examVersionRef(courseId, exam.id, attempt.version));
+      if (!version.exists()) throw new Error("No se encuentra la versión de tu prueba. Contacta al administrador.");
+      expiresAt = attempt.startedAt.toMillis() + version.data().durationMillis;
+    }
+    const graded = Number.isInteger(attempt?.score);
+    const questionCount = attempt?.questionCount || exam.questionCount;
+    return {
+      ...exam, questionCount, submitted: !!attempt?.submittedAt, graded,
+      started: !!attempt && !attempt.submittedAt,
+      expired: !!attempt && !attempt.submittedAt && expiresAt <= Date.now(),
+      score: graded ? attempt.score : null,
+      percentage: graded ? Math.round(attempt.score / questionCount * 100) : null
+    };
+  })));
+}
+async function startStudentExam(courseId, id) {
+  const target = examAttemptRef(courseId, id, state.user.uid);
+  await runTransaction(db, async transaction => {
+    const [exam, attempt] = await Promise.all([transaction.get(examRef(courseId, id)), transaction.get(target)]);
+    if (!exam.exists() || !exam.data().published) throw new Error("La prueba no está disponible.");
+    if (attempt.exists()) {
+      if (attempt.data().submittedAt) throw new Error("Esta prueba ya fue entregada.");
+      return;
+    }
+    transaction.set(target, {
+      userId: state.user.uid, version: exam.data().version,
+      startedAt: serverTimestamp(), submittedAt: null, answers: [],
+      questionCount: exam.data().questionCount
+    });
+  });
+  const attemptSnap = await getDoc(target);
+  if (!attemptSnap.exists()) throw new Error("El intento ya no existe. Vuelve a abrir la prueba.");
+  const attempt = attemptSnap.data();
+  const snap = await getDoc(examVersionRef(courseId, id, attempt.version));
+  if (!snap.exists()) throw new Error("La versión de la prueba no está disponible.");
+  const version = snap.data();
+  const expiresAt = attempt.startedAt.toMillis() + version.durationMillis;
+  if (expiresAt <= Date.now()) throw new Error("El tiempo de este intento terminó. Contacta al administrador.");
+  return { id, expiresAt, questions: version.questions };
+}
+async function submitStudentExam(courseId, id, answers) {
+  await runTransaction(db, async transaction => {
+    const target = examAttemptRef(courseId, id, state.user.uid);
+    const snap = await transaction.get(target);
+    if (!snap.exists()) throw new Error("Primero debes iniciar la prueba.");
+    const attempt = snap.data();
+    if (attempt.submittedAt) throw new Error("Esta prueba ya fue entregada.");
+    const version = await transaction.get(examVersionRef(courseId, id, attempt.version));
+    if (!version.exists()) throw new Error("La versión de la prueba no está disponible.");
+    if (attempt.startedAt.toMillis() + version.data().durationMillis <= Date.now()) {
+      throw new Error("El tiempo de la prueba terminó.");
+    }
+    const questions = version.data().questions;
+    if (answers.length !== questions.length || questions.some((q, index) =>
+      !Number.isInteger(answers[index]) || answers[index] < 0 || answers[index] >= q.options.length)) {
+      throw new Error("Responde todas las preguntas con opciones válidas.");
+    }
+    transaction.update(target, { answers, submittedAt: serverTimestamp() });
+  });
+}
+async function gradeExamAttempt(courseId, id, uid) {
+  if (!isAdmin()) throw new Error("Solo el administrador puede calificar.");
+  return runTransaction(db, async transaction => {
+    const target = examAttemptRef(courseId, id, uid);
+    const snap = await transaction.get(target);
+    if (!snap.exists()) throw new Error("El intento ya no existe.");
+    const attempt = snap.data();
+    const key = await transaction.get(examKeyRef(courseId, id, attempt.version));
+    if (!key.exists()) throw new Error("No se encuentra la pauta de corrección de este intento.");
+    const questions = key.data().questions;
+    if (!attempt.submittedAt) {
+      const version = await transaction.get(examVersionRef(courseId, id, attempt.version));
+      if (!version.exists()) throw new Error("No se encuentra la versión de este intento.");
+      return { ...attempt, questions, expiresAt: attempt.startedAt.toMillis() + version.data().durationMillis };
+    }
+    if (Number.isInteger(attempt.score)) return { ...attempt, questions };
+    if (attempt.questionCount !== questions.length || attempt.answers.length !== questions.length) {
+      throw new Error("La entrega no coincide con la pauta de corrección.");
+    }
+    const score = questions.reduce((total, q, index) => total + (attempt.answers[index] === q.answer ? 1 : 0), 0);
+    transaction.update(target, { score, gradedAt: serverTimestamp(), gradedBy: state.user.uid });
+    return { ...attempt, score, questions };
+  });
+}
+const imageTypes = ["image/jpeg", "image/png", "image/webp"];
+const maxImageLength = 200000;
+const paymentAmount = 15000;
+const paymentNeedsAttention = request => request.status === "pending" || (request.status === "paid" && !request.accessGrantedAt);
+
+function paymentBadge() {
+  const count = state.pendingPayments;
+  const label = count === null ? "Estado de pagos pendiente de cargar" : count < 0 ? "No se pudo cargar el estado de pagos" : `${count} pago(s) requieren atención`;
+  return `<b class="payment-notification" ${count === null || count === 0 ? "hidden" : ""} aria-label="${esc(label)}" title="${esc(label)}">${count < 0 ? "!" : count || ""}</b>`;
+}
+
+function listenForPayments() {
+  if (stopPaymentListener) stopPaymentListener();
+  stopPaymentListener = null;
+  state.pendingPayments = null;
+  if (!isAdmin()) return;
+  const uid = state.user.uid;
+  stopPaymentListener = onSnapshot(collection(db, "paymentRequests"), snapshot => {
+    if (state.user?.uid !== uid || !isAdmin()) return;
+    state.pendingPayments = docs(snapshot).filter(paymentNeedsAttention).length;
+    const badge = root.querySelector(".payment-notification");
+    if (badge) badge.outerHTML = paymentBadge();
+  }, error => {
+    if (state.user?.uid !== uid || !isAdmin()) return;
+    state.pendingPayments = -1;
+    const badge = root.querySelector(".payment-notification");
+    if (badge) badge.outerHTML = paymentBadge();
+    console.error(error);
+    notify("No se pudieron actualizar las notificaciones de pagos.", true);
+  });
+}
+
+function paymentUrl(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol === "https:" && !url.username && !url.password &&
+        (host === "mpago.la" || host === "mercadopago.cl" || host.endsWith(".mercadopago.cl"))) return url.href;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function googleMeetUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && url.hostname === "meet.google.com" &&
+        !url.username && !url.password && url.pathname.length > 1) return url.href;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function googleDriveFileUrl(value) {
+  try {
+    const url = new URL(value);
+    const filePath = /^\/file\/d\/[A-Za-z0-9_-]+(?:\/(?:view|edit|preview))?\/?$/;
+    if (url.protocol === "https:" && url.hostname === "drive.google.com" &&
+        !url.username && !url.password &&
+        (filePath.test(url.pathname) ||
+          (url.pathname === "/open" && /^[A-Za-z0-9_-]+$/.test(url.searchParams.get("id") || "")))) return url.href;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function paymentSettings() {
+  const snap = await getDoc(doc(db, "settings", "payment"));
+  return snap.exists() ? snap.data() : null;
+}
+
+async function prepareImage(file, maxDimension) {
+  if (!file || !file.size) throw new Error("Selecciona una imagen.");
+  if (!imageTypes.includes(file.type)) throw new Error("Selecciona una imagen JPG, PNG o WebP.");
+  if (file.size > 10 * 1024 * 1024) throw new Error("La imagen original debe pesar como máximo 10 MB.");
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("No se pudo leer la imagen seleccionada."));
+      image.src = url;
+    });
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error("La imagen no tiene dimensiones válidas.");
+    let scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Este navegador no permite procesar imágenes.");
+    for (let attempt = 0; attempt < 8; attempt++) {
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const result = canvas.toDataURL("image/jpeg", 0.75);
+      if (!result.startsWith("data:image/jpeg;base64,")) throw new Error("Este navegador no permite convertir imágenes a JPG.");
+      if (result.length <= maxImageLength) return result;
+      scale *= 0.75;
+    }
+    throw new Error("No se pudo reducir la imagen lo suficiente. Prueba con otra.");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function removeStoredFile(path) {
+  if (!path) return;
+  try {
+    await deleteObject(storageRef(getStorage(app), path));
+  } catch (error) {
+    if (error.code !== "storage/object-not-found") throw error;
+  }
+}
+
+function notify(message, error = false) {
+  toastRoot.innerHTML = `<div class="toast${error ? " error-toast" : ""}">${esc(message)}</div>`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastRoot.innerHTML = ""; }, 6000);
+}
+function report(error) {
+  console.error(error);
+  const messages = {
+    "auth/invalid-credential": "Correo o contraseña incorrectos.",
+    "auth/email-already-in-use": "Este correo ya tiene una cuenta.",
+    "auth/weak-password": "La contraseña es demasiado débil. Revisa los requisitos de longitud de Firebase.",
+    "auth/password-does-not-meet-requirements": "La contraseña no cumple la política de seguridad. Revisa su longitud y si necesita mayúsculas, minúsculas, números o símbolos como !, @ o #.",
+    "auth/invalid-email": "El correo electrónico no es válido.",
+    "auth/too-many-requests": "Demasiados intentos. Prueba más tarde.",
+    "permission-denied": "No tienes permiso para esta operación. Comprueba las reglas de Firestore.",
+    "unavailable": "No se pudo conectar con Firebase. Comprueba tu conexión."
+  };
+  notify(messages[error.code] || error.message || "Ha ocurrido un error inesperado.", true);
+}
+async function profileFor(user, initialProfile = {}) {
+  const ref = doc(db, "users", user.uid);
+  let snap = await getDoc(ref);
+  if (!snap.exists()) {
+    await setDoc(ref, {
+      name: user.displayName || user.email.split("@")[0],
+      email: user.email,
+      role: "student",
+      address: initialProfile.address || "",
+      phone: initialProfile.phone || "",
+      createdAt: serverTimestamp()
+    });
+    snap = await getDoc(ref);
+  }
+  return snap.data();
+}
+async function enter(user, initialProfile = {}) {
+  state.user = user;
+  state.profile = await profileFor(user, initialProfile);
+  state.page = isAdmin() ? "admin" : "dashboard";
+  state.course = null;
+  state.profileEditing = false;
+  state.studentAccess = null;
+  listenForPayments();
+  await render();
+}
+onAuthStateChanged(auth, async user => {
+  if (state.registering) return;
+  try {
+    if (user) await enter(user);
+    else {
+      if (stopPaymentListener) stopPaymentListener();
+      stopPaymentListener = null;
+      state.pendingPayments = null;
+      state.user = null;
+      state.profile = null;
+      renderAuth();
+    }
+  } catch (error) {
+    report(error);
+    root.innerHTML = `<div class="loading"><p>No se pudo cargar tu perfil. Revisa Firebase y las reglas de Firestore.</p><button class="btn secondary" data-action="logout">Cerrar sesión</button></div>`;
+  }
+});
+
+function renderAuth(mode = "login") {
+  const register = mode === "register";
+  const reset = mode === "reset";
+  root.innerHTML = `<main class="auth">
+    <section class="auth-art"><div class="brand"><img class="brand-logo" src="Logo%20Blanco.png" alt="Iglesia de Dios Camino a la Victoria IDE CAV"></div>
+      <div><p>UN ESPACIO PARA CRECER</p><h1>Aprender nos conecta con lo que viene.</h1><p>Tu formación, tus recursos y tu progreso en un solo lugar. Comienza a construir tu próximo logro.</p></div>
+      <small>Educación que transforma · Aula virtual</small></section>
+    <section class="auth-main"><div class="auth-box"><span class="badge">BIENVENIDO A TU ESPACIO</span>
+      <h1>${reset ? "Recupera tu acceso" : register ? "Crea tu cuenta" : "Hola de nuevo 👋"}</h1>
+      <p class="muted">${reset ? "Te enviaremos un enlace para restablecer tu contraseña." : register ? "Empieza tu camino de aprendizaje." : "Ingresa tus datos para continuar aprendiendo."}</p>
+      <form method="post" class="form-grid" data-form="${mode}">
+        ${register ? field("Nombre completo", "name", "", { required: true, maxlength: 100 }) : ""}
+        ${register ? field("Dirección", "address", "", { required: true, maxlength: 300 }) : ""}
+        ${register ? field("Número de teléfono", "phone", "", { type: "tel", required: true, maxlength: 30 }) : ""}
+        ${field("Correo electrónico", "email", "", { type: "email", required: true })}
+        ${reset ? "" : field("Contraseña", "password", "", { type: "password", required: true })}
+        ${register ? `<p class="muted"><small>La contraseña debe cumplir los requisitos de seguridad configurados en Firebase; puede requerir letras, números y símbolos.</small></p>` : ""}
+        ${!reset && !register ? `<div style="text-align:right"><button type="button" class="link-button" data-action="auth-reset">¿Olvidaste tu contraseña?</button></div>` : ""}
+        <button class="btn" type="submit">${reset ? "Enviar enlace" : register ? "Crear cuenta" : "Iniciar sesión"} →</button>
+      </form><div class="auth-footer">${register || reset ? `¿Ya tienes una cuenta? <button class="link-button" data-action="auth-login">Inicia sesión</button>` : `¿Aún no tienes cuenta? <button class="link-button" data-action="auth-register">Regístrate</button>`}</div>
+    </div></section></main>`;
+}
+function shell(content) {
+  const nav = [
+    ["dashboard", "⌂", "Inicio"],
+    ["catalog", "▦", "Explorar cursos"],
+    ...(!isAdmin() ? [["my-courses", "▣", "Mis cursos"]] : []),
+    ...(isAdmin() ? [["members", "♙", "Miembros y alumnos"]] : []),
+    ["announcements", "◉", "Anuncios"],
+    ["settings", "⚙", "Configuración"],
+    ...(isAdmin() ? [["admin", "◇", "Administración"], ["payment-info", "＄", "Información de Pagos"]] : [])
+  ];
+  return `<div class="shell"><aside class="sidebar"><div class="brand"><img class="brand-logo" src="Logo%20Negro.png" alt="Iglesia de Dios Camino a la Victoria IDE CAV"></div>
+    <div><p class="sidebar-label">MENÚ PRINCIPAL</p><nav class="nav" aria-label="Navegación principal">${nav.map(([page, icon, label]) => `<button data-action="navigate" data-page="${page}" class="${state.page === page || (state.page === "course" && page === (isAdmin() ? "catalog" : "my-courses")) || (state.page === "manage-payments" && page === "payment-info") ? "active" : ""}"><span>${icon}</span>${label}${page === "payment-info" ? paymentBadge() : ""}</button>`).join("")}</nav></div>
+    <div class="sidebar-bottom"><button class="btn ghost" data-action="logout">↪ Cerrar sesión</button></div></aside>
+    <main class="main"><header class="topbar"><p class="eyebrow">Tu espacio de aprendizaje</p><div class="profile">${avatar(state.profile.name, state.profile.photoUrl)}<span class="profile-name">${esc(state.profile.name)}<br><small>${isAdmin() ? "Administrador" : "Estudiante"}</small>${!isAdmin() && state.studentAccess?.enabled ? ` <span class="badge green">Acceso Habilitado</span>` : ""}</span><button class="btn ghost small" data-action="logout">Salir</button></div></header>
+    <div class="content">${content}</div></main></div>`;
+}
+async function getCourses() {
+  const ref = collection(db, "courses");
+  return docs(await getDocs(isAdmin() ? ref : query(ref, where("published", "==", true))));
+}
+async function getEnrollments(courses) {
+  const entries = await Promise.all(courses.map(async course => {
+    const snap = await getDoc(doc(db, "courses", course.id, "enrollments", state.user.uid));
+    return [course.id, snap.exists() ? snap.data() : null];
+  }));
+  return Object.fromEntries(entries);
+}
+async function getStudentAccess() {
+  const [courses, profile] = await Promise.all([
+    getCourses(), getDoc(doc(db, "users", state.user.uid))
+  ]);
+  if (!profile.exists()) throw new Error("No se pudo encontrar tu perfil.");
+  const enrollments = await getEnrollments(courses);
+  const accessAll = profile.data().accessAll === true;
+  const available = courses.filter(course => accessAll || enrollments[course.id]);
+  return { courses, enrollments, available, enabled: accessAll || available.length > 0 };
+}
+async function refreshCourseStats(courseId) {
+  const [course, resources, supportPdf, quizzes] = await Promise.all([
+    getDoc(courseRef(courseId)),
+    getCountFromServer(collection(db, "courses", courseId, "resources")),
+    getDoc(doc(db, "courses", courseId, "materials", "supportPdf")),
+    getCountFromServer(query(courseCollection(courseId, "quizzes"), where("published", "==", true)))
+  ]);
+  if (!course.exists()) throw new Error("El curso ya no existe.");
+  const courseData = course.data();
+  if (courseData.supportPdfUrl) {
+    if (!supportPdf.exists()) {
+      await setDoc(doc(db, "courses", courseId, "materials", "supportPdf"), {
+        title: "Material de apoyo",
+        name: courseData.supportPdfName || "Material de apoyo.pdf",
+        size: courseData.supportPdfSize || 0,
+        storagePath: courseData.supportPdfPath || "",
+        downloadUrl: courseData.supportPdfUrl,
+        mimeType: "application/pdf",
+        createdAt: serverTimestamp()
+      });
+    }
+    await updateDoc(courseRef(courseId), {
+      supportPdfUrl: deleteField(),
+      supportPdfPath: deleteField(),
+      supportPdfName: deleteField(),
+      supportPdfSize: deleteField()
+    });
+  }
+  const stats = {
+    supportDocumentCount: resources.data().count + (supportPdf.exists() || courseData.supportPdfUrl ? 1 : 0),
+    onlineTestCount: quizzes.data().count
+  };
+  if (courseData.supportDocumentCount !== stats.supportDocumentCount ||
+      courseData.onlineTestCount !== stats.onlineTestCount) {
+    await updateDoc(courseRef(courseId), stats);
+  }
+  return stats;
+}
+async function ensureCourseStats(courses) {
+  return Promise.all(courses.map(async course => ({
+    ...course, ...await refreshCourseStats(course.id)
+  })));
+}
+function courseCard(course, enrolled) {
+  const action = isAdmin() ? "edit-course" : "open-course";
+  const label = isAdmin() ? "Editar curso →" : enrolled ? "Ver curso →" : "Conocer curso →";
+  return `<article class="card"><div class="course-cover${course.coverImageUrl ? " has-image" : ""}">${course.coverImageUrl ? `<img src="${esc(course.coverImageUrl)}" alt="Portada de ${esc(course.title)}">` : `<span>FORMACIÓN ONLINE</span><b>✳</b>`}</div><div class="card-body">
+    <span class="badge ${course.published ? "green" : "orange"}">${course.published ? "Disponible" : "Borrador"}</span>
+    <h3>${esc(course.title)}</h3><div class="rich-content course-description">${richContent(course.description || "Un nuevo espacio para aprender.", course.descriptionHtml)}</div>
+    <div class="course-card-meta"><span>📄 ${course.supportDocumentCount ? `${course.supportDocumentCount} documento${course.supportDocumentCount === 1 ? "" : "s"} de apoyo` : "Sin documentos de apoyo"}</span><span>📝 ${course.onlineTestCount ? `${course.onlineTestCount} prueba${course.onlineTestCount === 1 ? "" : "s"} online` : "Sin pruebas online"}</span></div>
+    <button class="btn ${enrolled || isAdmin() ? "secondary" : ""} small" data-action="${action}" data-id="${esc(course.id)}">${label}</button></div></article>`;
+}
+async function dashboard() {
+  const [courses, curriculumSnap] = await Promise.all([
+    isAdmin() ? getCourses() : Promise.resolve(state.studentAccess.courses),
+    getDoc(doc(db, "settings", "curriculum"))
+  ]);
+  const mine = isAdmin() ? [] : state.studentAccess.available;
+  const curriculum = curriculumSnap.exists() ? curriculumSnap.data() : null;
+  const announcements = byNewest(docs(await getDocs(collection(db, "announcements")))).slice(0, 3);
+  return `${pageHead(`Hola, ${state.profile.name.split(" ")[0]} 👋`, isAdmin() ? "Administra los cursos y la comunidad de tu aula." : "Tu aprendizaje comienza aquí.")}
+    <div class="hero"><div><span class="badge">${isAdmin() ? "ADMINISTRACIÓN DEL AULA" : "TU AULA, A TU RITMO"}</span><h2>${isAdmin() ? "Tu aula, organizada en un solo lugar." : "Un buen día para aprender algo nuevo."}</h2><p>${isAdmin() ? "Gestiona los cursos, revisa las novedades y acompaña a tus alumnos." : "Explora tus cursos, sigue tu progreso y descubre todo lo que puedes lograr."}</p>${isAdmin() ? "" : `<button class="btn secondary hero-courses" data-action="navigate" data-page="my-courses">Ver Cursos disponibles →</button>`}</div><div class="hero-symbol">✳</div></div>
+    ${isAdmin() ? "" : `<section class="panel curriculum-panel"><span class="badge">MALLA CURRICULAR</span><h2>${esc(curriculum?.title || "Plan de formación")}</h2><div class="rich-content">${richContent(curriculum?.body || "El administrador aún no ha publicado la malla curricular.", curriculum?.bodyHtml)}</div></section>`}
+    <div class="stats"><div class="stat"><span class="stat-icon">▣</span><div><strong>${isAdmin() ? courses.length : mine.length}</strong><small>${isAdmin() ? "Cursos administrados" : "Mis cursos"}</small></div></div><div class="stat"><span class="stat-icon">▦</span><div><strong>${isAdmin() ? courses.filter(c => c.published).length : mine.length}</strong><small>Cursos disponibles</small></div></div><div class="stat"><span class="stat-icon">◉</span><div><strong>${announcements.length}</strong><small>Anuncios recientes</small></div></div></div>
+    ${isAdmin() ? "" : `<div class="section-head"><h2>Continúa aprendiendo</h2><button class="link-button" data-action="navigate" data-page="my-courses">Ver mis cursos →</button></div>
+    ${mine.length ? `<div class="cards">${mine.slice(0, 3).map(c => courseCard(c, true)).join("")}</div>` : `<div class="panel">${empty("Aún no tienes cursos habilitados", "Explora el catálogo y consulta el acceso dentro del curso que te interesa.")}<div style="text-align:center"><button class="btn secondary" data-action="navigate" data-page="catalog">Explorar cursos</button></div></div>`}`}
+    <div class="section-head"><h2>Novedades del aula</h2><button class="link-button" data-action="navigate" data-page="announcements">Ver todos →</button></div>
+    <div class="panel stack">${announcements.length ? (await Promise.all(announcements.map(announcementHtml))).join("") : empty("Sin anuncios por ahora", "Las novedades aparecerán aquí.")}</div>`;
+}
+async function paymentPage() {
+  const settings = await paymentSettings();
+  const requests = byNewest(docs(await getDocs(query(collection(db, "paymentRequests"), where("userId", "==", state.user.uid)))));
+  const courses = await getCourses();
+  const url = settings && paymentUrl(settings.url);
+  const courseMode = settings?.scope === "course";
+  const configured = url && (settings.scope === "all" || courseMode);
+  return `${pageHead("Pago de cursos", "Importe: $15.000 pesos chilenos. La aprobación es manual.")}
+    <div class="panel form-grid">${configured ? `<p>${courseMode ? "Este pago cubre un curso; selecciónalo al informar el pago." : "Este pago cubre todos los cursos."} Paga en Mercado Pago y vuelve para informar el número de operación.</p>
+      <div><a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Pagar $15.000 con tarjeta ↗</a></div>
+      <form class="form-grid" data-form="payment-request" data-scope="${esc(settings.scope)}" data-payment-url="${esc(url)}">
+        ${courseMode ? `<div class="field"><label for="payment-course">Curso</label><select id="payment-course" name="courseId" required><option value="">Selecciona un curso</option>${courses.filter(c => c.published).map(c => `<option value="${esc(c.id)}" ${state.course === c.id ? "selected" : ""}>${esc(c.title)}</option>`).join("")}</select></div>` : ""}
+        ${field("Número de operación de Mercado Pago", "reference", "", { required: true, maxlength: 64 })}
+        <p class="muted">Solo escribe el número de operación. Nunca ingreses números de tarjeta, contraseñas ni códigos de seguridad. El administrador verificará el importe y el titular antes de aprobar.</p>
+        <div><button class="btn secondary">Informar pago para revisión</button></div></form>`
+    : `<p>El administrador todavía no ha configurado el enlace de pago. Contacta al aula antes de pagar.</p>`}</div>
+    <div class="section-head"><h2>Mis pagos informados</h2></div><div class="panel rows">${requests.length ? requests.map(request => `<div class="row"><div><strong>${esc(request.reference)}</strong><p>${request.scope === "all" ? "Todos los cursos" : esc(courses.find(c => c.id === request.courseId)?.title || "Curso no disponible")} · $15.000 CLP</p></div><span class="badge ${request.status === "paid" ? "green" : "orange"}">${request.status === "paid" ? request.accessGrantedAt ? "Pago confirmado · acceso habilitado" : "Pago confirmado · falta habilitar acceso" : "Pendiente de revisión"}</span></div>`).join("") : empty("Sin pagos informados", "El pago no se confirma automáticamente.")}</div>`;
+}
+async function announcementHtml(item) {
+  const [commentsSnap, requestsSnap] = await Promise.all([
+    getDocs(collection(db, "announcements", item.id, "comments")),
+    isAdmin() ? Promise.resolve(null) : getDocs(query(collection(db, "paymentRequests"), where("userId", "==", state.user.uid)))
+  ]);
+  const comments = byNewest(docs(commentsSnap));
+  const verifiedRequest = requestsSnap && docs(requestsSnap).find(request =>
+    request.status === "paid" && request.verifiedAt
+  );
+  return `<article class="announcement"><h3>${esc(item.title)}</h3><div class="rich-content">${richContent(item.body, item.bodyHtml)}</div><small>${esc(shortDate(item.createdAt))}</small>
+    <div class="announcement-comments"><h4>Comentarios${comments.length ? ` (${comments.length})` : ""}</h4>
+      ${comments.length ? `<div class="stack">${comments.map(comment => `<div class="announcement-comment"><strong>${esc(comment.userName)}</strong><p class="pre">${esc(comment.body)}</p><small>${esc(shortDate(comment.createdAt))}</small></div>`).join("")}</div>` : `<p class="muted">Todavía no hay comentarios.</p>`}
+      ${verifiedRequest ? `<form class="announcement-comment-form" data-form="announcement-comment" data-id="${esc(item.id)}" data-payment-request="${esc(verifiedRequest.id)}">${field("Escribe un comentario", "body", "", { textarea: true, required: true, maxlength: 1000 })}<button class="btn secondary small">Comentar</button></form>` : isAdmin() ? "" : `<small class="muted">Para comentar necesitas un pago verificado.</small>`}
+    </div></article>`;
+}
+async function courseListing(mineOnly) {
+  let courses = isAdmin() ? await getCourses() : state.studentAccess.courses;
+  if (isAdmin()) courses = await ensureCourseStats(courses);
+  const enrollments = isAdmin() ? {} : state.studentAccess.enrollments;
+  const available = isAdmin() ? courses : state.studentAccess.available;
+  const visible = mineOnly ? available : courses.filter(c => c.published || isAdmin());
+  return `${pageHead(mineOnly ? "Mis cursos" : "Explora nuestros cursos", mineOnly ? "Tu formación en un solo lugar." : "Encuentra tu próxima oportunidad de aprendizaje.")}
+    ${visible.length ? `<div class="cards">${visible.map(c => courseCard(c, enrollments[c.id] || available.some(item => item.id === c.id))).join("")}</div>` : `<div class="panel">${empty("No hay cursos para mostrar", mineOnly ? "Todavía no tienes cursos habilitados. Consulta el acceso desde el catálogo." : "Pronto habrá cursos disponibles.")}</div>`}`;
+}
+async function announcementsPage() {
+  const items = byNewest(docs(await getDocs(collection(db, "announcements"))));
+  return `${pageHead("Anuncios", "Mantente al día con las novedades del aula.", isAdmin() ? `<button class="btn" data-action="new-announcement">+ Crear anuncio</button>` : "")}<div class="panel stack">${items.length ? (await Promise.all(items.map(announcementHtml))).join("") : empty("No hay anuncios", "Vuelve más tarde para conocer las novedades.")}</div>`;
+}
+async function coursePage() {
+  const ref = courseRef(state.course);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error("El curso ya no existe.");
+  const course = snap.data();
+  const enrollmentSnap = await getDoc(doc(db, "courses", state.course, "enrollments", state.user.uid));
+  const enrollment = enrollmentSnap.exists() ? enrollmentSnap.data() : null;
+  let heading = `${back("back-catalog")} ${pageHead(course.title, course.description || "Tu espacio de aprendizaje.", "", course.descriptionHtml)}${course.coverImageUrl ? `<img class="course-detail-cover" src="${esc(course.coverImageUrl)}" alt="Portada de ${esc(course.title)}">` : ""}`;
+  if (!enrollment && !isAdmin()) {
+    const profile = await getDoc(doc(db, "users", state.user.uid));
+    const accessAll = profile.exists() && profile.data().accessAll === true;
+    return `${heading}<div class="panel"><h2>Comienza tu aprendizaje</h2>${accessAll ? `<p>Tienes acceso habilitado a todos los cursos. Activa este curso para guardar tu progreso.</p><button class="btn" data-action="enroll">Activar curso →</button>` : `<p>Para acceder necesitas un pago confirmado y la autorización del administrador.</p><button class="btn" data-action="navigate" data-page="payment">Consultar pago →</button>`}</div>`;
+  }
+  const [tasks, topics, resources, materials] = await Promise.all([
+    "tasks", "topics", "resources", "materials"
+  ].map(async name => sorted(docs(await getDocs(courseCollection(state.course, name))))));
+  const meeting = materials.find(material => material.id === "meeting");
+  if (meeting?.url) heading += `<div class="course-meeting-link"><a class="btn" href="${esc(meeting.url)}" target="_blank" rel="noopener noreferrer">Unirse a la reunión de Google Meet ↗</a></div>`;
+  const quizzes = state.tab !== "quizzes" || state.exam ? [] : isAdmin()
+    ? sorted(docs(await getDocs(courseCollection(state.course, "quizzes"))))
+    : await listStudentExams(state.course);
+  const tabs = [
+    ["topics", "Temas"],
+    ["resources", "Documentos"],
+    ["tasks", "Actividades"],
+    ["quizzes", "Pruebas"]
+  ];
+  let body = "";
+  if (state.tab === "topics") {
+    body = topics.length ? topics.map(topic => `<article class="panel topic-card">${topic.imageUrl ? `<img class="topic-image" src="${esc(topic.imageUrl)}" alt="Imagen de ${esc(topic.title)}">` : ""}
+        <div><span class="badge">Tema de estudio</span><h3>${esc(topic.title)}</h3><div class="rich-content">${richContent(topic.description, topic.descriptionHtml)}</div></div></article>`).join("")
+      : empty("Sin temas todavía", "El temario del curso aparecerá aquí.");
+  } else if (state.tab === "resources") {
+    const supportPdf = materials.find(material => material.id === "supportPdf");
+    const supportPdfHtml = supportPdf
+      ? `<article class="row"><div class="resource-icon">📄</div><div><h3>Material de apoyo</h3><p>${esc(supportPdf.name)}</p></div>${resourceLink(supportPdf.downloadUrl)}</article>`
+      : course.supportPdfUrl
+        ? `<article class="row"><div class="resource-icon">📄</div><div><h3>Material de apoyo</h3><p>${esc(course.supportPdfName || "Material de apoyo.pdf")}</p></div>${resourceLink(course.supportPdfUrl)}</article>`
+        : "";
+    body = `<p class="muted">Consulta y descarga los PDF que el administrador comparte como material de apoyo. Los materiales anteriores siguen disponibles.</p>` + supportPdfHtml + (resources.length ? resources.map(resource => `<article class="row"><div class="resource-icon">📄</div><div style="flex:1"><h3>${esc(resource.title)}</h3><p>${esc(resource.name)}${resource.size ? ` · ${fileSize(resource.size)}` : ""}</p>${resource.imageData ? `<img class="material-image" src="${esc(resource.imageData)}" alt="${esc(resource.title)}">` : ""}</div>${resource.imageData ? `<a class="btn secondary small" href="${esc(resource.imageData)}" download="imagen-curso.jpg">Descargar imagen</a>` : resourceLink(resource.downloadUrl)}</article>`).join("") : supportPdfHtml ? "" : empty("Sin documentos", "Los materiales del curso aparecerán aquí."));
+  } else if (state.tab === "tasks") {
+    const submissions = await Promise.all(tasks.map(async task => {
+      if (!enrollment) return null;
+      const submission = await getDoc(doc(db, "courses", state.course, "tasks", task.id, "submissions", state.user.uid));
+      return submission.exists() ? submission.data() : null;
+    }));
+    body = `<p class="muted">Revisa las instrucciones de cada actividad, envía tu respuesta y consulta las calificaciones o comentarios del profesor.</p>` + (tasks.length ? tasks.map((task, i) => {
+      const submission = submissions[i];
+      return `<article class="panel"><h3>${esc(task.title)}</h3><div class="rich-content">${richContent(task.description, task.descriptionHtml)}</div>${task.dueDate ? `<p><small>Fecha orientativa: ${esc(task.dueDate)}</small></p>` : ""}
+        ${enrollment ? `<form method="post" class="form-grid" data-form="submission" data-id="${esc(task.id)}">${field("Tu respuesta o enlace de entrega", "text", submission?.text || "", { id: `text-${task.id}`, textarea: true, required: true, maxlength: 10000 })}
+        ${submission?.grade !== undefined ? `<div class="badge green">Calificación: ${esc(submission.grade)} / 100</div><p class="pre">Comentarios: ${esc(submission.feedback || "Sin comentarios")}</p>` : `<button class="btn small" type="submit">${submission ? "Actualizar entrega" : "Enviar actividad"}</button>`}</form>` : `<p class="muted">Vista de administrador. Las entregas se revisan desde Administración.</p>`}</article>`;
+    }).join("") : empty("Sin actividades todavía", "Las actividades aparecerán aquí."));
+  } else if (state.exam) {
+    body = `<article class="panel exam"><div class="section-head"><div><span class="badge orange">PRUEBA EN CURSO</span><h2>${esc(state.exam.title)}</h2></div><strong>Tiempo restante: <span id="exam-countdown">--:--</span></strong></div>
+      <p class="muted">No cierres esta página. La prueba solo puede entregarse una vez.</p>
+      <form class="form-grid" data-form="exam" data-id="${esc(state.exam.id)}">
+        ${state.exam.questions.map((question, index) => `<div class="exam-question"><strong>${index + 1}. ${esc(question.question)}</strong>${question.options.map((option, optionIndex) => `<label class="quiz-option"><input type="radio" name="q${index}" value="${optionIndex}" required> ${esc(option)}</label>`).join("")}</div>`).join("")}
+        <button class="btn">Enviar prueba</button>
+      </form></article>`;
+  } else {
+    body = `<p class="muted">Rinde evaluaciones en línea con tiempo limitado. Tu calificación estará disponible después de la revisión del administrador.</p>` + (quizzes.length ? quizzes.map(q => `<article class="panel"><div class="section-head"><div><h3>${esc(q.title)}</h3><div class="rich-content muted">${richContent(q.description || `${q.questionCount ?? (q.questions || []).length} preguntas`, q.descriptionHtml)}</div></div><span class="badge ${q.graded ? "green" : "orange"}">${q.submitted ? q.graded ? `Resultado: ${esc(q.percentage)}%` : "Pendiente de calificación" : `${esc(q.timeLimit || 30)} min`}</span></div>
+      ${isAdmin() ? `<button class="btn secondary small" data-action="manage-course">Gestionar pruebas</button>` : q.submitted ? `<p>${q.graded ? `Prueba calificada: <strong>${esc(q.score)} de ${esc(q.questionCount)}</strong>.` : "Tus respuestas están guardadas. El administrador debe revisar la entrega para calcular tu nota."}</p>` : q.expired ? `<p>El tiempo de este intento terminó. Contacta al profesor para solicitar otro intento.</p>` : `<button class="btn small" data-action="start-exam" data-id="${esc(q.id)}" data-title="${esc(q.title)}">${q.started ? "Continuar prueba" : "Comenzar prueba"} →</button>`}</article>`).join("") : empty("Sin pruebas disponibles", "El administrador debe publicar las pruebas desde Gestionar contenido."));
+  }
+  setTimeout(() => startExamCountdown(state.exam), 0);
+  return `${heading}<div class="section-head"><h2>Contenido del curso</h2></div><div class="tabs">${tabs.map(([id, label]) => `<button class="${state.tab === id ? "active" : ""}" data-action="tab" data-tab="${id}">${label}</button>`).join("")}</div><div class="stack">${body}</div>`;
+}
+
+function startExamCountdown(exam) {
+  if (!exam?.expiresAt) return;
+  const target = document.querySelector("#exam-countdown");
+  const update = () => {
+    if (!target?.isConnected || state.exam?.id !== exam.id) return;
+    const remaining = Math.max(0, exam.expiresAt - Date.now());
+    target.textContent = `${Math.floor(remaining / 60000).toString().padStart(2, "0")}:${Math.floor(remaining % 60000 / 1000).toString().padStart(2, "0")}`;
+    if (remaining <= 0) {
+      target.textContent = "Tiempo terminado";
+      const submit = target.closest(".exam")?.querySelector('button[type="submit"], button:not([type])');
+      if (submit) submit.disabled = true;
+      return;
+    }
+    setTimeout(update, 1000);
+  };
+  update();
+}
+async function adminPage() {
+  if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
+  const courses = await ensureCourseStats(await getCourses());
+  const users = docs(await getDocs(collection(db, "users")));
+  return `${pageHead("Administración", "Gestiona el contenido y la comunidad de tu aula.", `<button class="btn secondary" data-action="navigate" data-page="settings">⚙ Configuración</button>`)}
+    <div class="stats"><div class="stat"><span class="stat-icon">▦</span><div><strong>${courses.length}</strong><small>Cursos creados</small></div></div><div class="stat"><span class="stat-icon">♙</span><div><strong>${users.length}</strong><small>Usuarios registrados</small></div></div></div>
+    <div class="section-head"><h2>Cursos</h2><button class="btn small" data-action="edit-course">+ Crear curso</button></div>
+    <div class="panel rows">${courses.length ? courses.map(c => `<div class="row"><div><h3>${esc(c.title)}</h3><p>${c.published ? "Publicado" : "Borrador"}</p><div class="rich-content muted">${richContent(c.description || "Sin descripción", c.descriptionHtml)}</div></div><div class="row-actions"><button class="btn secondary small" data-action="manage-course" data-id="${esc(c.id)}">Gestionar contenido</button><button class="btn ghost small" data-action="edit-course" data-id="${esc(c.id)}">Editar</button></div></div>`).join("") : empty("Aún no hay cursos", "Crea el primer curso para comenzar.")}</div>`;
+}
+async function membersPage() {
+  if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
+  const [usersSnap, requestsSnap] = await Promise.all([
+    getDocs(collection(db, "users")), getDocs(collection(db, "paymentRequests"))
+  ]);
+  const users = docs(usersSnap).sort((a, b) => Number(b.role === "admin") - Number(a.role === "admin"));
+  const requests = docs(requestsSnap);
+  return `${pageHead("Miembros y alumnos", "Consulta los miembros y administra sus cuentas.", `<button class="btn" data-action="edit-member">+ Agregar miembro</button>`)}
+    <div class="panel table-wrap"><table><thead><tr><th>Miembro</th><th>Correo</th><th>Contacto</th><th>Rol / estado</th><th>Pago</th><th>Acciones</th></tr></thead><tbody>${users.map(u => {
+      const payments = requests.filter(r => r.userId === u.id);
+      const paid = payments.some(r => r.status === "paid");
+      const pending = payments.filter(r => r.status === "pending").length;
+      return `<tr><td><div class="user-cell">${avatar(u.name, u.photoUrl, "small-avatar")}<strong>${esc(u.name)}</strong></div></td><td>${esc(u.email)}</td><td>${esc(u.phone || "Sin teléfono")}<br>${esc(u.address || "Sin dirección")}</td><td><span class="badge ${u.disabled ? "orange" : "green"}">${u.role === "admin" ? "Profesor" : "Alumno"}${u.disabled ? " · Suspendido" : ""}</span></td><td>${u.role === "admin" ? "" : `<span class="badge ${paid ? "green" : "orange"}">${paid ? "Pago confirmado" : "Sin pago confirmado"}</span>${pending ? `<br><small>${pending} pendiente(s)</small>` : ""}`}</td><td><div class="row-actions">${u.role !== "admin" ? `<button class="btn secondary small" data-action="manage-payments" data-return="members" data-id="${esc(u.id)}">Pagos y acceso</button>` : ""}${u.id === state.user.uid ? "Tu cuenta" : `<button class="btn ghost small" data-action="edit-member" data-id="${esc(u.id)}">Editar</button><button class="btn danger small" data-action="delete-member" data-id="${esc(u.id)}" data-name="${esc(u.name)}">Eliminar</button>`}</div></td></tr>`;
+    }).join("")}</tbody></table></div><p class="muted">Un alumno con acceso anterior puede no tener un pago registrado. Las altas de cuentas requieren Cloud Functions.</p>`;
+}
+async function settingsPage() {
+  if (isAdmin()) {
+    const [payment, curriculumSnap] = await Promise.all([
+      paymentSettings(),
+      getDoc(doc(db, "settings", "curriculum"))
+    ]);
+    const curriculum = curriculumSnap.exists() ? curriculumSnap.data() : {};
+    const profile = await profilePage();
+    return `${pageHead("Configuración", "Administra pagos, malla curricular y tu perfil.")}
+      <div class="stack">
+        <section class="panel"><h2>Configuración de pagos</h2><p>Configura el enlace de Mercado Pago por $15.000 CLP. Cada pago se confirma manualmente.</p>
+          <form class="form-grid" data-form="payment-settings">${field("Enlace de pago de Mercado Pago", "url", payment?.url || "", { type: "url", maxlength: 2048 })}
+            <div class="field"><label for="payment-scope">El pago cubre</label><select id="payment-scope" name="scope"><option value="all" ${payment?.scope !== "course" ? "selected" : ""}>Todos los cursos</option><option value="course" ${payment?.scope === "course" ? "selected" : ""}>Un curso</option></select></div>
+            <div><button class="btn small">Guardar enlace de pago</button></div></form></section>
+        <section class="panel"><h2>Malla curricular global</h2><p>Este contenido aparece en el dashboard de todos los alumnos.</p>
+          <form class="form-grid" data-form="curriculum-settings">${field("Título", "title", curriculum.title || "Malla curricular", { required: true, maxlength: 100 })}${field("Contenido", "body", curriculum.body || "", { richText: true, html: curriculum.bodyHtml, maxlength: 10000 })}
+            <div><button class="btn small">Guardar malla curricular</button></div></form></section>
+        ${profile}
+      </div>`;
+  }
+  const [requestsSnap, courses] = await Promise.all([
+    getDocs(query(collection(db, "paymentRequests"), where("userId", "==", state.user.uid))),
+    getCourses()
+  ]);
+  const requests = byNewest(docs(requestsSnap));
+  const profile = await profilePage();
+  return `${pageHead("Configuración", "Consulta tu perfil y el estado de tus pagos.")}
+    <div class="stack">
+      ${profile}
+      <section class="panel"><div class="section-head"><h2>Estado de pago</h2></div>
+        <div class="rows">${requests.length ? requests.map(request => `<div class="row"><div><strong>${esc(request.reference)}</strong><p>${request.scope === "all" ? "Todos los cursos" : esc(courses.find(course => course.id === request.courseId)?.title || "Curso no disponible")} · $15.000 CLP</p></div><span class="badge ${request.status === "paid" ? "green" : "orange"}">${request.status === "paid" ? request.accessGrantedAt ? "Verificado · acceso habilitado" : "Verificado · acceso pendiente" : "Pendiente de verificación"}</span></div>`).join("") : empty("Sin pagos informados", "Cuando informes un pago, aquí podrás revisar su estado.")}</div>
+      </section>
+    </div>`;
+}
+async function paymentInfoPage() {
+  if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
+  const [usersSnap, requestsSnap, courses] = await Promise.all([
+    getDocs(collection(db, "users")), getDocs(collection(db, "paymentRequests")), getCourses()
+  ]);
+  const users = new Map(docs(usersSnap).map(user => [user.id, user]));
+  const groups = new Map();
+  for (const request of docs(requestsSnap)) {
+    if (request.status !== "pending" && request.status !== "paid") continue;
+    if (!groups.has(request.userId)) groups.set(request.userId, []);
+    groups.get(request.userId).push(request);
+  }
+  const students = [...groups].map(([id, requests]) => ({
+    id, user: users.get(id), requests: requests.sort(paymentNewestFirst),
+    pending: requests.filter(paymentNeedsAttention).length
+  })).sort((a, b) =>
+    paymentNewestFirst(a.requests[0], b.requests[0]) ||
+    (a.user?.name || "").localeCompare(b.user?.name || ""));
+  return `${pageHead("Información de Pagos", "Revisa los pagos informados y habilita el acceso cuando corresponda.")}
+    <p class="muted">Pendientes incluye pagos por verificar y pagos confirmados cuyo acceso aún no se ha habilitado.</p>
+    <div class="panel rows">${students.length ? students.map(({ id, user, requests, pending }) => {
+      const verified = requests.filter(request => request.status === "paid").length;
+      const unverified = requests.filter(request => request.status === "pending").length;
+      return `<div class="row"><div class="payment-person">${avatar(user?.name, user?.photoUrl)}<div><h3><button class="link-button" data-action="manage-payments" data-id="${esc(id)}">${esc(user?.name || "Usuario sin perfil")}</button></h3><dl class="payment-details"><div><dt>Correo</dt><dd>${esc(user?.email || "Correo no disponible")}</dd></div><div><dt>Pagos confirmados</dt><dd>${verified}</dd></div><div><dt>Pagos por confirmar</dt><dd>${unverified}</dd></div></dl>${requests.map(request => paymentSummary(request, courses)).join("")}</div></div><div class="row-actions">${pending ? `<span class="badge orange">${pending} pendiente(s)</span>` : `<span class="badge green">Sin pendientes</span>`}<button class="btn secondary small" data-action="manage-payments" data-id="${esc(id)}">Ver pagos y acceso</button></div></div>`;
+    }).join("") : empty("Sin pagos informados", "Los pagos de los alumnos aparecerán aquí.")}</div>`;
+}
+function paymentNewestFirst(a, b) {
+  return (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0) ||
+    (b.createdAt?.nanoseconds || 0) - (a.createdAt?.nanoseconds || 0);
+}
+function paymentSummary(request, courses) {
+  const course = request.scope === "all" ? "Todos los cursos" : courses.find(item => item.id === request.courseId)?.title || "Curso no disponible";
+  const amount = Number.isFinite(request.amount) && request.amount > 0
+    ? `$${request.amount.toLocaleString("es-CL")} CLP`
+    : "Monto no registrado";
+  return `<dl class="payment-details payment-record"><div><dt>Operación</dt><dd>${esc(request.reference)}</dd></div><div><dt>Curso</dt><dd>${esc(course)}</dd></div><div><dt>${request.status === "paid" ? "Monto confirmado" : "Monto informado"}</dt><dd>${esc(amount)}</dd></div><div><dt>Estado del pago</dt><dd>${request.status === "paid" ? "Pago confirmado" : request.status === "pending" ? "Pendiente de revisión" : "Estado no reconocido"}</dd></div></dl>`;
+}
+async function managePayments() {
+  if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
+  const [user, requests, courses] = await Promise.all([
+    getDoc(doc(db, "users", state.paymentUser)),
+    getDocs(query(collection(db, "paymentRequests"), where("userId", "==", state.paymentUser))),
+    getCourses()
+  ]);
+  const entries = docs(requests).sort(paymentNewestFirst);
+  const profile = user.exists() ? user.data() : null;
+  return `${back("back-payments")} ${pageHead(`Pagos y acceso: ${profile?.name || "Usuario sin perfil"}`, profile?.email || state.paymentUser)}
+    <div class="panel"><p>Antes de confirmar, comprueba en Mercado Pago que la operación esté aprobada, sea de $15.000 CLP y corresponda a este alumno y a la modalidad indicada. Una captura de pantalla no confirma el pago.</p>
+      ${profile ? "" : `<p class="error">El perfil de este usuario ya no existe; no es posible confirmar pagos ni habilitar acceso.</p>`}
+      <div class="rows">${entries.length ? entries.map(request => `<div class="row"><div class="payment-operation"><div class="payment-person">${avatar(profile?.name, profile?.photoUrl)}<dl class="payment-details"><div><dt>Nombre</dt><dd><strong>${esc(profile?.name || "Usuario sin perfil")}</strong></dd></div><div><dt>Correo</dt><dd>${esc(profile?.email || "Correo no disponible")}</dd></div></dl></div>${paymentSummary(request, courses)}</div>
+        ${request.status === "pending" ? `<div class="row-actions"><span class="badge orange">Acceso por este pago no habilitado</span>${profile ? `<button class="btn secondary small" data-action="confirm-payment" data-id="${esc(request.id)}">Confirmar pago verificado</button>` : ""}</div>` : request.status === "paid" && request.accessGrantedAt ? `<span class="badge green">Acceso habilitado con este pago</span>` : request.status === "paid" ? `<div class="row-actions"><span class="badge orange">Acceso por este pago no habilitado</span>${profile ? `<button class="btn small" data-action="grant-payment" data-id="${esc(request.id)}">Dar acceso</button>` : ""}</div>` : `<span class="badge orange">Estado no reconocido</span>`}</div>`).join("") : empty("Sin pagos informados", "El alumno debe informar el número de operación desde el aula.")}</div></div>`;
+}
+async function manageCourse() {
+  const snap = await getDoc(courseRef(state.course));
+  if (!snap.exists()) throw new Error("El curso ya no existe.");
+  const [topics, resources, tasks, quizzes] = await Promise.all(["topics", "resources", "tasks", "quizzes"].map(async name => sorted(docs(await getDocs(courseCollection(state.course, name))))));
+  await Promise.all(quizzes.map(quiz => migrateExam(state.course, quiz.id)));
+  const descriptions = {
+    resources: "Agrega enlaces a PDF en Google Drive para que los alumnos inscritos puedan consultar y descargar material de apoyo.",
+    tasks: "Crea actividades con instrucciones para recibir respuestas de los alumnos y revisar sus entregas.",
+    quizzes: "Diseña pruebas en línea con preguntas, tiempo límite y publicación para los alumnos inscritos."
+  };
+  const section = (title, kind, items) => `<div class="section-head"><h2>${title}</h2><button class="btn small" data-action="edit-content" data-kind="${kind}">+ Añadir</button></div>${descriptions[kind] ? `<p class="muted">${descriptions[kind]}</p>` : ""}<div class="panel rows">${items.length ? items.map(item => `<div class="row"><div class="section-item">${kind === "topics" && item.imageUrl ? `<img class="thumb" src="${esc(item.imageUrl)}" alt="">` : ""}${kind === "resources" ? `<span class="resource-icon">📄</span>` : ""}<div><h3>${esc(item.title)}</h3><p>${kind === "resources" ? `${esc(item.name)}${item.size ? ` · ${fileSize(item.size)}` : ""}` : `${kind === "quizzes" ? `${item.timeLimit || 30} min · ${item.published ? "Publicada" : "Borrador"}` : `Orden: ${esc(item.order ?? 0)}`}`}</p></div></div><div class="row-actions">${kind === "tasks" ? `<button class="btn secondary small" data-action="review-task" data-id="${esc(item.id)}">Revisar entregas</button>` : ""}${kind === "quizzes" ? `<button class="btn secondary small" data-action="review-exam" data-id="${esc(item.id)}">Ver resultados</button>` : ""}<button class="btn ghost small" data-action="edit-content" data-kind="${kind}" data-id="${esc(item.id)}">Editar</button><button class="btn danger small" data-action="delete-content" data-kind="${kind}" data-id="${esc(item.id)}" data-name="${esc(item.title)}">Eliminar</button></div></div>`).join("") : empty("Sin contenido", "Añade contenido a esta sección.")}</div>`;
+  return `${back("back-admin")} ${pageHead(`Gestionar: ${snap.data().title}`, "Añade y actualiza el contenido del curso.", `<button class="btn secondary" data-action="preview-course">Ver curso</button>`)}
+    ${section("Temas de estudio", "topics", topics)}${section("Documentos de apoyo", "resources", resources)}${section("Actividades", "tasks", tasks)}${section("Pruebas del aula", "quizzes", quizzes)}`;
+}
+async function reviewTask() {
+  const taskSnap = await getDoc(doc(db, "courses", state.course, "tasks", state.task));
+  if (!taskSnap.exists()) throw new Error("La actividad ya no existe.");
+  const submissions = docs(await getDocs(collection(db, "courses", state.course, "tasks", state.task, "submissions")));
+  return `${back("back-manage")} ${pageHead(`Entregas: ${taskSnap.data().title}`, "Revisa las respuestas y asigna una calificación de 0 a 100.")}
+    <div class="stack">${submissions.length ? submissions.map(s => `<article class="panel"><h3>${esc(s.userName)}</h3><p class="pre">${esc(s.text)}</p><small>Última entrega: ${esc(shortDate(s.updatedAt))}</small><form class="form-grid" data-form="grade" data-id="${esc(s.id)}">
+      ${field("Calificación (0 a 100)", "grade", s.grade ?? "", { id: `grade-${s.id}`, type: "number", min: 0, max: 100, required: true })}${field("Comentarios", "feedback", s.feedback || "", { id: `feedback-${s.id}`, textarea: true, maxlength: 3000 })}<button class="btn small">Guardar revisión</button></form></article>`).join("") : `<div class="panel">${empty("Sin entregas", "Las respuestas de los estudiantes aparecerán aquí.")}</div>`}</div>`;
+}
+async function reviewExam() {
+  if (!isAdmin()) throw new Error("Solo el administrador puede revisar las pruebas.");
+  await migrateExam(state.course, state.examId);
+  const privateRef = doc(db, "courses", state.course, "quizzes", state.examId);
+  const [exam, attemptsSnap, usersSnap] = await Promise.all([
+    getDoc(privateRef), getDocs(collection(examRef(state.course, state.examId), "attempts")), getDocs(collection(db, "users"))
+  ]);
+  if (!exam.exists()) throw new Error("La prueba ya no existe.");
+  const users = Object.fromEntries(docs(usersSnap).map(user => [user.id, user]));
+  const attempts = await Promise.all(docs(attemptsSnap).map(async item => ({
+    ...item, ...await gradeExamAttempt(state.course, state.examId, item.id)
+  })));
+  return `${back("back-manage")} ${pageHead(`Resultados: ${exam.data().title}`, "Las entregas se califican automáticamente al abrir esta revisión. Puedes habilitar un nuevo intento.")}
+    <div class="panel rows">${attempts.length ? attempts.map(attempt => {
+      const user = users[attempt.id];
+      const status = attempt.submittedAt ? `${attempt.score} / ${attempt.questionCount} · ${Math.round(attempt.score / attempt.questionCount * 100)}%` : attempt.expiresAt <= Date.now() ? "Tiempo vencido" : "En curso";
+      const answers = attempt.submittedAt ? `<details><summary>Ver respuestas</summary>${attempt.questions.map((q, index) => `<p><strong>${esc(q.question)}</strong><br>Respuesta: ${esc(q.options[attempt.answers[index]] ?? "Sin respuesta")}<br>Correcta: ${esc(q.options[q.answer])}</p>`).join("")}</details>` : "";
+      return `<div class="row"><div><h3>${esc(user?.name || "Usuario sin perfil")}</h3><p>${esc(user?.email || attempt.id)} · ${esc(status)}</p>${answers}</div><button class="btn danger small" data-action="reset-exam" data-id="${esc(attempt.id)}">Habilitar nuevo intento</button></div>`;
+    }).join("") : empty("Sin intentos", "Los resultados de los estudiantes aparecerán aquí.")}</div>`;
+}
+function questionOptionHtml(group, value = "", selected = false) {
+  return `<div class="question-option"><label><input type="radio" name="correct-${esc(group)}" ${selected ? "checked" : ""} required> Correcta</label><input type="text" class="option-text" aria-label="Texto de la opción" value="${esc(value)}" maxlength="500" required><button type="button" class="btn ghost small" data-action="remove-option">Quitar</button></div>`;
+}
+function questionEditorHtml(question = { question: "", options: ["", ""], answer: 0 }) {
+  const group = crypto.randomUUID();
+  return `<fieldset class="question-editor"><legend>Pregunta</legend><label class="field"><span>Enunciado</span><textarea class="question-text" maxlength="2000" required>${esc(question.question)}</textarea></label>
+    <p class="muted">Marca la respuesta correcta.</p><div class="question-options">${question.options.map((option, index) => questionOptionHtml(group, option, index === question.answer)).join("")}</div>
+    <div class="row-actions"><button type="button" class="btn secondary small" data-action="add-option">+ Opción</button><button type="button" class="btn danger small" data-action="remove-question">Eliminar pregunta</button></div></fieldset>`;
+}
+async function profilePage() {
+  const editing = state.profileEditing;
+  const details = editing
+    ? `${field("Nombre completo", "name", state.profile.name, { required: true, maxlength: 100 })}${field("Dirección", "address", state.profile.address || "", { maxlength: 300 })}${field("Teléfono", "phone", state.profile.phone || "", { type: "tel", maxlength: 30 })}`
+    : `<dl class="profile-details"><div><dt>Nombre</dt><dd>${esc(state.profile.name)}</dd></div><div><dt>Correo</dt><dd>${esc(state.profile.email)}</dd></div><div><dt>Dirección</dt><dd>${esc(state.profile.address || "Sin indicar")}</dd></div><div><dt>Teléfono</dt><dd>${esc(state.profile.phone || "Sin indicar")}</dd></div></dl>`;
+  return `<section class="panel profile-panel">${avatar(state.profile.name, state.profile.photoUrl, "large-avatar")}<div><div class="section-head"><h2>Mi perfil</h2><span class="badge">${isAdmin() ? "Profesor / Administrador" : "Alumno"}</span></div>
+      <form class="form-grid" data-form="profile">${details}
+      ${editing ? `<label class="field"><span>Foto de perfil (opcional)</span><input type="file" name="photo" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG o WebP de hasta 10 MB; se reducirá y guardará como JPG.</small></label>` : ""}
+      <p class="muted">Tu dirección y teléfono solo son visibles para ti y los administradores.</p><div class="row-actions">${editing ? `<button class="btn small">Guardar perfil</button><button class="btn ghost small" type="button" data-action="cancel-profile">Cancelar</button>${state.profile.photoUrl ? `<button class="btn danger small" type="button" data-action="delete-photo">Quitar foto</button>` : ""}` : `<button class="btn secondary small" type="button" data-action="edit-profile">Editar perfil</button>`}</div></form></div></section>`;
+}
+async function editorPage() {
+  const { kind, id } = state.editor;
+  let item = {};
+  let supportPdfName = "";
+  let supportPdfUrl = "";
+  let meetingUrl = "";
+  if (id) {
+    const ref = kind === "course" ? courseRef(id) : kind === "member" ? doc(db, "users", id) : doc(db, "courses", state.course, kind, id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) throw new Error("El contenido ya no existe.");
+    item = snap.data();
+    if (kind === "course") {
+      const [pdf, meeting] = await Promise.all([
+        getDoc(doc(db, "courses", id, "materials", "supportPdf")),
+        getDoc(doc(db, "courses", id, "materials", "meeting"))
+      ]);
+      if (pdf.exists()) {
+        supportPdfName = pdf.data().name;
+        supportPdfUrl = googleDriveFileUrl(pdf.data().downloadUrl) || "";
+      } else {
+        supportPdfName = item.supportPdfName || "";
+        supportPdfUrl = googleDriveFileUrl(item.supportPdfUrl) || "";
+      }
+      if (meeting.exists()) meetingUrl = meeting.data().url;
+    }
+  }
+  const titles = { course: "curso", member: "miembro", tasks: "actividad", quizzes: "prueba", topics: "tema", resources: "documento", announcement: "anuncio" };
+  const title = titles[kind] || "contenido";
+  let fields = kind === "member"
+    ? field("Nombre completo", "name", item.name || "", { required: true, maxlength: 100 })
+      + field("Correo electrónico", "email", item.email || "", { type: "email", required: true, maxlength: 254 })
+      + `<div class="field"><label for="role">Rol</label><select id="role" name="role"><option value="student" ${item.role !== "admin" ? "selected" : ""}>Alumno</option><option value="admin" ${item.role === "admin" ? "selected" : ""}>Profesor / Administrador</option></select></div>
+      <label class="check"><input type="checkbox" name="disabled" ${item.disabled ? "checked" : ""}> Suspender el acceso del miembro</label>
+      <label class="field"><span>Foto de perfil (opcional)</span><input type="file" name="photo" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG o WebP · máximo 3 MB</small></label>`
+    : field("Título", "title", item.title || "", { required: true, maxlength: 150 });
+  if (kind === "course") fields += field("Descripción", "description", item.description || "", { richText: true, html: item.descriptionHtml, maxlength: 10000 })
+    + `<label class="field"><span>Imagen de portada (opcional)</span><input type="file" name="coverImage" accept="${imageTypes.join(",")}"><small>JPG, PNG o WebP de hasta 10 MB; se comprimirá para el aula.</small>${item.coverImageUrl ? `<img class="course-editor-cover" src="${esc(item.coverImageUrl)}" alt="Portada actual">` : ""}</label>`
+    + `<label class="field"><span>Enlace del PDF de apoyo en Google Drive (opcional)</span><input type="url" name="supportPdfUrl" value="${esc(supportPdfUrl)}" maxlength="2048" placeholder="https://drive.google.com/file/d/..."><small>Sube el PDF a Drive, habilita el acceso para tus alumnos y pega el enlace del archivo.${supportPdfName && !supportPdfUrl ? ` Material anterior: ${esc(supportPdfName)}; pega un enlace para reemplazarlo.` : " Borra el enlace para quitarlo del curso."}</small></label>`
+    + `<label class="field"><span>Enlace de Google Meet (opcional)</span><input type="url" name="meetingUrl" value="${esc(meetingUrl)}" maxlength="2048" placeholder="https://meet.google.com/..."><small>Solo se aceptan enlaces seguros de meet.google.com. Se mostrará únicamente en cursos habilitados para el alumno.</small></label>`
+    + `<label class="check"><input type="checkbox" name="published" ${item.published ? "checked" : ""}> Publicar curso en el catálogo</label>`;
+  if (kind === "topics") fields += field("Descripción", "description", item.description || "", { richText: true, html: item.descriptionHtml, maxlength: 10000 }) + `<label class="field"><span>Imagen del tema (opcional)</span><input type="file" name="image" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG o WebP de hasta 10 MB; se comprimirá para Firestore.</small></label>`;
+  if (kind === "resources") fields += `<label class="field"><span>Enlace de PDF en Google Drive</span><input type="url" name="resourceUrl" value="${esc(googleDriveFileUrl(item.downloadUrl) || "")}" maxlength="2048" placeholder="https://drive.google.com/file/d/..." ${!id || googleDriveFileUrl(item.downloadUrl) ? "required" : ""}><small>Sube el PDF a Drive, habilita el acceso para tus alumnos y pega el enlace.${id && !googleDriveFileUrl(item.downloadUrl) ? " Si dejas el enlace vacío, se conserva el material anterior." : ""}</small></label>`;
+  if (kind === "tasks") fields += field("Instrucciones", "description", item.description || "", { richText: true, html: item.descriptionHtml, required: true, maxlength: 10000 }) + field("Fecha orientativa (opcional)", "dueDate", item.dueDate || "", { type: "date" });
+  if (kind === "quizzes") fields += field("Instrucciones", "description", item.description || "", { richText: true, html: item.descriptionHtml, maxlength: 10000 })
+    + field("Tiempo en minutos", "timeLimit", item.timeLimit ?? 30, { type: "number", min: 1, max: 180, required: true })
+    + `<p class="muted">Las respuestas se guardan en Firebase. La nota se calcula al revisar la entrega como administrador. Cada estudiante dispone de un intento; el profesor puede habilitar otro.</p>
+      <div id="question-editors" class="stack">${(item.questions?.length ? item.questions : [undefined]).map(questionEditorHtml).join("")}</div>
+      <div><button type="button" class="btn secondary small" data-action="add-question">+ Añadir pregunta</button></div>`
+    + `<label class="check"><input type="checkbox" name="published" ${item.published ? "checked" : ""}> Publicar prueba para alumnos inscritos</label>`;
+  if (kind === "announcement") fields += field("Mensaje", "body", item.body || "", { richText: true, html: item.bodyHtml, required: true, maxlength: 10000 });
+  if (["tasks", "quizzes", "topics", "resources"].includes(kind)) fields += field("Orden", "order", item.order ?? 0, { type: "number", min: 0, required: true });
+  return `${back(kind === "announcement" ? "back-announcements" : kind === "member" ? "back-members" : kind === "course" ? "back-admin" : "back-manage")} ${pageHead(`${id ? "Editar" : "Crear"} ${title}`, kind === "member" ? "Esta acción crea o modifica también la cuenta en Firebase Authentication." : "Completa los datos y guarda los cambios.")}<div class="panel"><form class="form-grid" data-form="editor" enctype="multipart/form-data">${fields}<div><button class="btn">Guardar ${title}</button></div></form></div>`;
+}
+async function render() {
+  const version = ++renderVersion;
+  if (!isAdmin()) state.studentAccess = null;
+  root.innerHTML = shell(`<div class="loading" style="min-height:300px"><span class="spinner"></span><p>Cargando...</p></div>`);
+  try {
+    if (!isAdmin()) {
+      const access = await getStudentAccess();
+      if (version !== renderVersion) return;
+      state.studentAccess = access;
+    }
+    let content;
+    switch (state.page) {
+      case "dashboard": content = await dashboard(); break;
+      case "catalog": content = await courseListing(false); break;
+      case "my-courses": content = await courseListing(true); break;
+      case "announcements": content = await announcementsPage(); break;
+      case "settings": content = await settingsPage(); break;
+      case "payment": content = await paymentPage(); break;
+      case "course": content = await coursePage(); break;
+      case "admin": content = await adminPage(); break;
+      case "members": content = await membersPage(); break;
+      case "payment-info": content = await paymentInfoPage(); break;
+      case "manage-payments": content = await managePayments(); break;
+      case "manage": content = await manageCourse(); break;
+      case "review": content = await reviewTask(); break;
+      case "review-exam": content = await reviewExam(); break;
+      case "editor": content = await editorPage(); break;
+      default: throw new Error("Página no disponible.");
+    }
+    if (version === renderVersion) root.innerHTML = shell(content);
+  } catch (error) {
+    if (version === renderVersion) {
+      report(error);
+      root.innerHTML = shell(`<div class="panel error">No se pudo cargar esta sección. ${esc(error.message || "")}</div><p><button class="btn secondary" data-action="navigate" data-page="dashboard">Volver al inicio</button></p>`);
+    }
+  }
+}
+
+  installRichEditor(root, report);
+  root.addEventListener("click", async event => {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+    const { action, id, page, tab, kind, role } = button.dataset;
+    try {
+      if (action.startsWith("auth-")) {
+        renderAuth(action.slice(5));
+        return;
+      }
+      if (action === "logout") {
+        ++renderVersion;
+        await signOut(auth);
+        return;
+      }
+      if (action === "navigate") {
+        state.exam = null;
+        state.profileEditing = false;
+        state.page = page;
+      } else if (action === "open-course") {
+        state.exam = null;
+        state.course = id;
+        state.tab = "topics";
+        state.page = "course";
+      } else if (action === "tab") {
+        state.tab = tab;
+      } else if (action === "back-catalog") {
+        state.page = "catalog";
+      } else if (action === "back-admin") {
+        state.page = "admin";
+      } else if (action === "back-announcements") {
+        state.page = "announcements";
+      } else if (action === "back-members") {
+        state.page = "members";
+      } else if (action === "back-payments") {
+        state.page = state.paymentReturnPage || "payment-info";
+      } else if (action === "manage-payments") {
+        state.paymentUser = id;
+        state.paymentReturnPage = button.dataset.return === "members" ? "members" : "payment-info";
+        state.page = "manage-payments";
+      } else if (action === "confirm-payment") {
+        if (!confirm("¿Verificaste en Mercado Pago la operación aprobada por $15.000 CLP, el alumno y la modalidad?")) return;
+        button.disabled = true;
+        const requestRef = doc(db, "paymentRequests", id);
+        await runTransaction(db, async transaction => {
+          const request = await transaction.get(requestRef);
+          if (!request.exists() || request.data().userId !== state.paymentUser || request.data().status !== "pending") throw new Error("La solicitud ya no está pendiente.");
+          const reference = request.data().reference;
+          if (!/^[A-Z0-9_-]{5,64}$/.test(reference)) throw new Error("El número de operación no es válido.");
+          const receiptRef = doc(db, "paymentReceipts", reference);
+          if ((await transaction.get(receiptRef)).exists()) throw new Error("Esta operación ya fue confirmada para otra solicitud.");
+          transaction.set(receiptRef, { requestId: id, userId: state.paymentUser, verifiedAt: serverTimestamp() });
+          transaction.update(requestRef, { status: "paid", verifiedAt: serverTimestamp(), verifiedBy: state.user.uid });
+        });
+        notify("Pago confirmado. Ahora puedes dar acceso.");
+      } else if (action === "grant-payment") {
+        if (!confirm("¿Habilitar el acceso correspondiente a este pago confirmado?")) return;
+        button.disabled = true;
+        const requestRef = doc(db, "paymentRequests", id);
+        await runTransaction(db, async transaction => {
+          const request = await transaction.get(requestRef);
+          if (!request.exists() || request.data().userId !== state.paymentUser || request.data().status !== "paid") throw new Error("El pago no está confirmado.");
+          const payment = request.data();
+          if (payment.accessGrantedAt) throw new Error("Este pago ya habilitó acceso.");
+          const userRef = doc(db, "users", state.paymentUser);
+          const user = await transaction.get(userRef);
+          if (!user.exists()) throw new Error("El alumno ya no existe.");
+          let enrollmentRef;
+          let enrollment;
+          if (payment.scope === "course" && payment.courseId) {
+            const course = await transaction.get(courseRef(payment.courseId));
+            if (!course.exists()) throw new Error("El curso ya no existe.");
+            enrollmentRef = doc(db, "courses", payment.courseId, "enrollments", state.paymentUser);
+            enrollment = await transaction.get(enrollmentRef);
+          } else if (payment.scope !== "all") {
+            throw new Error("La modalidad del pago no es válida.");
+          }
+          if (payment.scope === "all") transaction.update(userRef, { accessAll: true });
+          else if (!enrollment.exists()) transaction.set(enrollmentRef, { userId: state.paymentUser, createdAt: serverTimestamp(), completedLessons: [] });
+          transaction.update(requestRef, { accessGrantedAt: serverTimestamp(), accessGrantedBy: state.user.uid });
+        });
+        notify("Acceso habilitado. El alumno puede actualizar la página.");
+      } else if (action === "back-manage") {
+        state.page = "manage";
+      } else if (action === "manage-course") {
+        if (id) state.course = id;
+        state.page = "manage";
+      } else if (action === "preview-course") {
+        state.tab = "topics";
+        state.page = "course";
+      } else if (action === "edit-profile") {
+        state.profileEditing = true;
+      } else if (action === "cancel-profile") {
+        state.profileEditing = false;
+      } else if (action === "edit-course") {
+        state.editor = { kind: "course", id };
+        state.page = "editor";
+      } else if (action === "edit-content") {
+        state.editor = { kind, id };
+        state.page = "editor";
+      } else if (action === "new-announcement") {
+        if (!isAdmin()) throw new Error("Solo los administradores pueden crear anuncios.");
+        state.editor = { kind: "announcement" };
+        state.page = "editor";
+      } else if (action === "review-task") {
+        state.task = id;
+        state.page = "review";
+      } else if (action === "review-exam") {
+        state.examId = id;
+        state.page = "review-exam";
+      } else if (action === "reset-exam") {
+        if (!confirm("Se eliminará este intento y su resultado. ¿Habilitar un nuevo intento?")) return;
+        button.disabled = true;
+        const batch = writeBatch(db);
+        batch.delete(examAttemptRef(state.course, state.examId, id));
+        batch.delete(doc(db, "courses", state.course, "quizzes", state.examId, "attempts", id));
+        await batch.commit();
+        notify("Se habilitó un nuevo intento.");
+      } else if (action === "start-exam") {
+        if (!confirm("El tiempo comenzará ahora y seguirá transcurriendo aunque cierres la página. ¿Comenzar?")) return;
+        button.disabled = true;
+        state.exam = { ...await startStudentExam(state.course, id), title: button.dataset.title };
+      } else if (action === "add-question") {
+        const list = document.querySelector("#question-editors");
+        if (list.children.length >= 50) throw new Error("Puedes añadir hasta 50 preguntas.");
+        list.insertAdjacentHTML("beforeend", questionEditorHtml());
+        return;
+      } else if (action === "remove-question") {
+        const list = document.querySelector("#question-editors");
+        if (list.children.length <= 1) throw new Error("La prueba debe tener al menos una pregunta.");
+        button.closest(".question-editor").remove();
+        return;
+      } else if (action === "add-option") {
+        const list = button.closest(".question-editor").querySelector(".question-options");
+        if (list.children.length >= 10) throw new Error("Puedes añadir hasta 10 opciones por pregunta.");
+        const group = list.querySelector('input[type="radio"]').name.slice("correct-".length);
+        list.insertAdjacentHTML("beforeend", questionOptionHtml(group));
+        return;
+      } else if (action === "remove-option") {
+        const option = button.closest(".question-option");
+        if (option.parentElement.children.length <= 2) throw new Error("Cada pregunta necesita al menos dos opciones.");
+        option.remove();
+        return;
+      } else if (action === "delete-content") {
+        if (!confirm(`¿Eliminar "${button.dataset.name}"? Esta acción no se puede deshacer.`)) return;
+        button.disabled = true;
+        const target = doc(db, "courses", state.course, kind, id);
+        if (kind === "quizzes" || kind === "tasks") {
+          const children = await getDocs(collection(target, kind === "quizzes" ? "attempts" : "submissions"));
+          if (!children.empty) throw new Error("No se puede eliminar contenido con intentos o entregas registradas.");
+        }
+        if (kind === "quizzes") {
+          const attempts = await getDocs(collection(examRef(state.course, id), "attempts"));
+          if (!attempts.empty) throw new Error("No se puede eliminar una prueba con intentos registrados.");
+        }
+        if (kind === "topics") {
+          const lessons = await getDocs(query(courseCollection(state.course, "lessons"), where("topicId", "==", id)));
+          if (!lessons.empty) throw new Error("No se puede eliminar este tema porque hay registros históricos de lecciones asociados.");
+        }
+        const existing = await getDoc(target);
+        if (kind === "quizzes") {
+          const publishedRef = examRef(state.course, id);
+          const batch = writeBatch(db);
+          batch.delete(publishedRef);
+          batch.delete(target);
+          await batch.commit();
+          try {
+            const [versions, keys] = await Promise.all([
+              getDocs(collection(publishedRef, "versions")), getDocs(collection(target, "keys"))
+            ]);
+            for (const item of [...versions.docs, ...keys.docs]) await deleteDoc(item.ref);
+          } catch (error) {
+            console.error(error);
+            throw new Error("La prueba se eliminó, pero no se pudieron limpiar todas sus versiones y pautas.");
+          }
+        } else {
+          await deleteDoc(target);
+        }
+        if (existing.exists()) {
+          try {
+            await removeStoredFile(kind === "resources" ? existing.data().storagePath : kind === "topics" ? existing.data().imagePath : null);
+          } catch (error) {
+            console.error(error);
+            await render();
+            throw new Error("Se eliminó el contenido, pero no se pudo eliminar su archivo de Storage.");
+          }
+        }
+        let statsFailed = false;
+        if (kind === "resources" || kind === "quizzes") {
+          try {
+            await refreshCourseStats(state.course);
+          } catch (error) {
+            console.error(error);
+            statsFailed = true;
+          }
+        }
+        notify(statsFailed ? "Contenido eliminado, pero no se actualizaron los conteos del curso." : "Contenido eliminado.", statsFailed);
+      } else if (action === "enroll") {
+        button.disabled = true;
+        await setDoc(doc(db, "courses", state.course, "enrollments", state.user.uid), {
+          userId: state.user.uid, createdAt: serverTimestamp(), completedLessons: []
+        });
+        notify("Inscripción realizada correctamente.");
+      } else if (action === "delete-photo") {
+        if (!confirm("¿Quitar tu foto de perfil?")) return;
+        button.disabled = true;
+        await updateDoc(doc(db, "users", state.user.uid), { photoUrl: "" });
+        state.profile.photoUrl = "";
+        notify("Foto quitada.");
+      } else if (action === "toggle-role") {
+        const newRole = role === "admin" ? "student" : "admin";
+        if (!confirm(newRole === "admin" ? "Este usuario podrá administrar toda el aula. ¿Continuar?" : "¿Quitar permisos de administrador a este usuario?")) return;
+        button.disabled = true;
+        await updateDoc(doc(db, "users", id), { role: newRole });
+        notify("Rol actualizado.");
+      } else {
+        return;
+      }
+      await render();
+    } catch (error) {
+      button.disabled = false;
+      report(error);
+    }
+  });
+
+  function parseQuestions(form) {
+    const questions = [...form.querySelectorAll(".question-editor")].map(editor => {
+      const options = [...editor.querySelectorAll(".question-option")];
+      return {
+        question: editor.querySelector(".question-text").value,
+        options: options.map(option => option.querySelector(".option-text").value),
+        answer: options.findIndex(option => option.querySelector('input[type="radio"]').checked)
+      };
+    });
+    if (!Array.isArray(questions) || questions.length < 1 || questions.length > 50 ||
+      questions.some(q => !q || typeof q.question !== "string" || !q.question.trim() ||
+        !Array.isArray(q.options) || q.options.length < 2 || q.options.length > 10 ||
+        q.options.some(option => typeof option !== "string" || !option.trim()) ||
+        !Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.options.length)) {
+      throw new Error("Cada pregunta necesita texto, entre 2 y 10 opciones y un índice de respuesta válido. Máximo: 50 preguntas.");
+    }
+    return questions.map(q => ({ question: q.question.trim(), options: q.options.map(o => o.trim()), answer: q.answer }));
+  }
+  async function saveEditor(form, data) {
+    const { kind, id } = state.editor;
+    const title = data.get("title").trim();
+    if (!title) throw new Error("El título es obligatorio.");
+    let payload = { title };
+    if (kind === "course") {
+      payload = { ...payload, ...richPayload(data, "description"), published: data.has("published") };
+    } else if (kind === "announcement") {
+      payload = { ...payload, ...richPayload(data, "body"), createdAt: serverTimestamp() };
+      if (!payload.body) throw new Error("El mensaje es obligatorio.");
+    } else {
+      const order = Number(data.get("order"));
+      if (!Number.isInteger(order) || order < 0) throw new Error("El orden debe ser un número entero positivo o cero.");
+      payload.order = order;
+      if (kind === "tasks") {
+        Object.assign(payload, richPayload(data, "description"));
+        payload.dueDate = data.get("dueDate");
+        if (!payload.description) throw new Error("Las instrucciones son obligatorias.");
+      } else if (kind === "quizzes") {
+        payload.questions = parseQuestions(form);
+        Object.assign(payload, richPayload(data, "description"));
+        payload.timeLimit = Number(data.get("timeLimit"));
+        if (!Number.isInteger(payload.timeLimit) || payload.timeLimit < 1 || payload.timeLimit > 180) throw new Error("El tiempo debe ser de 1 a 180 minutos.");
+        payload.published = data.has("published");
+      } else if (kind === "topics") {
+        Object.assign(payload, richPayload(data, "description"));
+      } else if (kind !== "resources") {
+        throw new Error("Tipo de contenido no válido.");
+      }
+    }
+    let oldPath = null;
+    let courseId = id;
+    let supportPdfMetadata = null;
+    let removeSupportPdf = false;
+    let hasLegacySupportPdf = false;
+    let meetingMetadata = null;
+    let existingMeeting = null;
+    if (kind === "course") {
+      const existing = id ? await getDoc(courseRef(id)) : null;
+      if (id && !existing.exists()) throw new Error("El curso ya no existe.");
+      hasLegacySupportPdf = !!existing?.data()?.supportPdfUrl;
+      courseId = id || doc(collection(db, "courses")).id;
+      const [existingPdf, meeting] = id ? await Promise.all([
+        getDoc(doc(db, "courses", id, "materials", "supportPdf")),
+        getDoc(doc(db, "courses", id, "materials", "meeting"))
+      ]) : [null, null];
+      existingMeeting = meeting;
+      const cover = data.get("coverImage");
+      if (cover?.name) payload.coverImageUrl = await prepareImage(cover, 1200);
+      const meetingInput = data.get("meetingUrl").trim();
+      const validMeetingUrl = meetingInput ? googleMeetUrl(meetingInput) : "";
+      if (meetingInput && !validMeetingUrl) throw new Error("Usa un enlace HTTPS válido de meet.google.com.");
+      if (validMeetingUrl) meetingMetadata = { url: validMeetingUrl };
+      const pdfInput = data.get("supportPdfUrl").trim();
+      const previousPdf = existingPdf?.exists() ? existingPdf.data() : null;
+      const previousUrl = previousPdf?.downloadUrl || existing?.data()?.supportPdfUrl || "";
+      const previousDriveUrl = googleDriveFileUrl(previousUrl);
+      if (pdfInput) {
+        const pdfUrl = googleDriveFileUrl(pdfInput);
+        if (!pdfUrl || pdfInput.length > 2048) throw new Error("Pega un enlace HTTPS válido de un archivo de Google Drive.");
+        if (pdfUrl !== previousDriveUrl) {
+          oldPath = previousPdf?.storagePath || existing?.data()?.supportPdfPath || null;
+          supportPdfMetadata = { title: "Material de apoyo", name: "PDF en Google Drive", downloadUrl: pdfUrl, mimeType: "application/pdf" };
+        }
+      } else if (previousDriveUrl) {
+        removeSupportPdf = !!previousPdf;
+        if (!previousPdf && id) Object.assign(payload, {
+          supportPdfUrl: deleteField(), supportPdfPath: deleteField(),
+          supportPdfName: deleteField(), supportPdfSize: deleteField()
+        });
+      }
+    }
+    if (kind === "resources" || kind === "topics") {
+      const existing = id ? await getDoc(doc(db, "courses", state.course, kind, id)) : null;
+      if (id && !existing.exists()) throw new Error("El contenido ya no existe.");
+      if (kind === "resources") {
+        const input = data.get("resourceUrl").trim();
+        const url = input ? googleDriveFileUrl(input) : null;
+        if (input && (!url || input.length > 2048)) throw new Error("Pega un enlace HTTPS válido de un archivo de Google Drive.");
+        if (url) {
+          oldPath = existing?.data()?.storagePath || null;
+          Object.assign(payload, { name: "PDF en Google Drive", size: 0, mimeType: "application/pdf", downloadUrl: url });
+          if (id) Object.assign(payload, { imageData: deleteField(), storagePath: deleteField() });
+        } else if (!id || googleDriveFileUrl(existing.data().downloadUrl)) {
+          throw new Error("Pega un enlace de PDF en Google Drive.");
+        }
+      } else {
+        const file = data.get("image");
+        if (file?.name) {
+          const image = await prepareImage(file, 1200);
+          oldPath = existing?.data()?.imagePath;
+          payload.imageUrl = image;
+          if (id && oldPath) payload.imagePath = deleteField();
+        }
+      }
+    }
+    if (kind === "announcement") {
+      await addDoc(collection(db, "announcements"), payload);
+    } else if (kind === "course") {
+      if (id) await updateDoc(courseRef(id), payload);
+      else await setDoc(courseRef(courseId), {
+        ...payload, supportDocumentCount: 0, onlineTestCount: 0, createdAt: serverTimestamp()
+      });
+      if (supportPdfMetadata) {
+        try {
+          await setDoc(doc(db, "courses", courseId, "materials", "supportPdf"), {
+            ...supportPdfMetadata, createdAt: serverTimestamp()
+          });
+        } catch (error) {
+          console.error(error);
+          throw new Error("El curso se guardó, pero no se pudo guardar el enlace del PDF de apoyo.");
+        }
+      } else if (removeSupportPdf) {
+        try {
+          await deleteDoc(doc(db, "courses", courseId, "materials", "supportPdf"));
+        } catch (error) {
+          console.error(error);
+          throw new Error("El curso se guardó, pero no se pudo quitar el enlace del PDF de apoyo.");
+        }
+      }
+      if ((supportPdfMetadata || removeSupportPdf) && id && hasLegacySupportPdf) {
+        try {
+          await updateDoc(courseRef(courseId), {
+            supportPdfUrl: deleteField(), supportPdfPath: deleteField(),
+            supportPdfName: deleteField(), supportPdfSize: deleteField()
+          });
+        } catch (error) {
+          console.error(error);
+          throw new Error("Se actualizó el PDF, pero no se pudo retirar el enlace anterior del curso.");
+        }
+      }
+      const meetingRef = doc(db, "courses", courseId, "materials", "meeting");
+      try {
+        if (meetingMetadata) {
+          await setDoc(meetingRef, { ...meetingMetadata, updatedAt: serverTimestamp() });
+        } else if (existingMeeting?.exists()) {
+          await deleteDoc(meetingRef);
+        }
+      } catch (error) {
+        throw new Error("El curso se guardó, pero no se pudo actualizar el enlace de Google Meet.");
+      }
+    } else if (kind === "quizzes") {
+      if (id) await migrateExam(state.course, id);
+      const target = id ? doc(db, "courses", state.course, kind, id) : doc(courseCollection(state.course, kind));
+      const batch = writeBatch(db);
+      batch.set(target, { ...payload, ...(id ? {} : { createdAt: serverTimestamp() }) }, { merge: true });
+      writeExamPublication(batch, state.course, target.id, payload);
+      await batch.commit();
+    } else if (id) {
+      await updateDoc(doc(db, "courses", state.course, kind, id), payload);
+    } else {
+      await addDoc(courseCollection(state.course, kind), { ...payload, createdAt: serverTimestamp() });
+    }
+    if (oldPath) {
+      try {
+        await removeStoredFile(oldPath);
+      } catch (error) {
+        console.error(error);
+        state.page = kind === "course" ? "admin" : "manage";
+        await render();
+        throw new Error("Los cambios se guardaron, pero no se pudo eliminar el archivo anterior de Storage.");
+      }
+    }
+    let statsFailed = false;
+    if (kind === "resources" || kind === "quizzes") {
+      try {
+        await refreshCourseStats(state.course);
+      } catch (error) {
+        console.error(error);
+        statsFailed = true;
+      }
+    }
+    state.page = kind === "announcement" ? "announcements" : kind === "course" ? "admin" : "manage";
+    notify(statsFailed ? "Contenido guardado, pero no se actualizaron los conteos del curso." : "Cambios guardados.", statsFailed);
+    await render();
+  }
+  root.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.target;
+    const button = form.querySelector('button[type="submit"], button:not([type])');
+    if (button) button.disabled = true;
+    try {
+      readRichFields(form);
+      const data = new FormData(form);
+      switch (form.dataset.form) {
+        case "login":
+          await signInWithEmailAndPassword(auth, data.get("email").trim(), data.get("password"));
+          break;
+        case "register": {
+          const name = data.get("name").trim();
+          const address = data.get("address").trim();
+          const phone = data.get("phone").trim();
+          if (!name) throw new Error("Indica tu nombre.");
+          if (!address || address.length > 300 || !phone || phone.length > 30) throw new Error("Indica una dirección y un teléfono válidos.");
+          state.registering = true;
+          try {
+            const credential = await createUserWithEmailAndPassword(auth, data.get("email").trim(), data.get("password"));
+            await updateProfile(credential.user, { displayName: name });
+            await enter(credential.user, { address, phone });
+            notify("Cuenta creada. ¡Bienvenido al aula!");
+          } finally {
+            state.registering = false;
+          }
+          break;
+        }
+        case "reset":
+          await sendPasswordResetEmail(auth, data.get("email").trim());
+          notify("Si el correo está registrado, recibirás instrucciones para recuperar tu acceso.");
+          renderAuth("login");
+          break;
+        case "payment-settings": {
+          const url = data.get("url").trim();
+          const scope = data.get("scope");
+          if (url && !paymentUrl(url)) throw new Error("Usa un enlace HTTPS de Mercado Pago Chile o mpago.la.");
+          if (scope !== "all" && scope !== "course") throw new Error("La modalidad de pago no es válida.");
+          await setDoc(doc(db, "settings", "payment"), { url, scope });
+          notify("Configuración de pagos guardada.");
+          await render();
+          break;
+        }
+        case "curriculum-settings": {
+          const title = data.get("title").trim();
+          const content = richPayload(data, "body");
+          if (!title || title.length > 100) throw new Error("Revisa el título de la malla curricular.");
+          await setDoc(doc(db, "settings", "curriculum"), { title, ...content, updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+          notify("Malla curricular guardada.");
+          await render();
+          break;
+        }
+        case "payment-request": {
+          const settings = await paymentSettings();
+          if (!settings || !paymentUrl(settings.url) || !["all", "course"].includes(settings.scope)) throw new Error("El enlace de pago no está configurado.");
+          if (settings.scope !== form.dataset.scope || paymentUrl(settings.url) !== form.dataset.paymentUrl) throw new Error("La configuración de pago cambió. Contacta al administrador antes de informar esta operación.");
+          const reference = data.get("reference").trim().toUpperCase();
+          if (!/^[A-Z0-9_-]{5,64}$/.test(reference)) throw new Error("El número de operación debe tener entre 5 y 64 letras, números, guiones o guiones bajos.");
+          const courseId = settings.scope === "course" ? data.get("courseId") : "";
+          if (settings.scope === "course" && !courseId) throw new Error("Selecciona el curso que pagaste.");
+          await addDoc(collection(db, "paymentRequests"), {
+            userId: state.user.uid, reference, courseId, scope: settings.scope,
+            amount: paymentAmount, status: "pending", createdAt: serverTimestamp()
+          });
+          notify("Pago informado. El administrador debe verificarlo.");
+          await render();
+          break;
+        }
+        case "profile": {
+          const name = data.get("name").trim();
+          const address = data.get("address").trim();
+          const phone = data.get("phone").trim();
+          if (!name || name.length > 100 || address.length > 300 || phone.length > 30) throw new Error("Revisa el nombre, la dirección y el teléfono.");
+          const changes = { name, address, phone };
+          const photo = data.get("photo");
+          if (photo?.name) changes.photoUrl = await prepareImage(photo, 480);
+          await updateDoc(doc(db, "users", state.user.uid), changes);
+          Object.assign(state.profile, changes);
+          state.profileEditing = false;
+          notify("Perfil actualizado.");
+          await render();
+          break;
+        }
+        case "submission": {
+          const text = data.get("text").trim();
+          if (!text) throw new Error("Escribe tu respuesta antes de enviar.");
+          const ref = doc(db, "courses", state.course, "tasks", form.dataset.id, "submissions", state.user.uid);
+          const previous = await getDoc(ref);
+          if (previous.exists()) await updateDoc(ref, { text, updatedAt: serverTimestamp() });
+          else await setDoc(ref, { userId: state.user.uid, userName: state.profile.name, text, updatedAt: serverTimestamp() });
+          notify("Entrega guardada.");
+          await render();
+          break;
+        }
+        case "announcement-comment": {
+          const body = data.get("body").trim();
+          if (!body || body.length > 1000) throw new Error("El comentario debe tener entre 1 y 1000 caracteres.");
+          const payment = await getDoc(doc(db, "paymentRequests", form.dataset.paymentRequest));
+          if (!payment.exists() || payment.data().userId !== state.user.uid ||
+              payment.data().status !== "paid" || !payment.data().verifiedAt) {
+            throw new Error("Necesitas un pago verificado para comentar.");
+          }
+          await addDoc(collection(db, "announcements", form.dataset.id, "comments"), {
+            userId: state.user.uid,
+            userName: state.profile.name,
+            paymentRequestId: form.dataset.paymentRequest,
+            body,
+            createdAt: serverTimestamp()
+          });
+          notify("Comentario publicado.");
+          await render();
+          break;
+        }
+        case "grade": {
+          const grade = Number(data.get("grade"));
+          if (!Number.isFinite(grade) || grade < 0 || grade > 100) throw new Error("La calificación debe estar entre 0 y 100.");
+          await updateDoc(doc(db, "courses", state.course, "tasks", state.task, "submissions", form.dataset.id), {
+            grade, feedback: data.get("feedback").trim(), gradedAt: serverTimestamp()
+          });
+          notify("Revisión guardada.");
+          await render();
+          break;
+        }
+        case "exam": {
+          const answers = state.exam.questions.map((_, index) => data.has(`q${index}`) ? Number(data.get(`q${index}`)) : -1);
+          await submitStudentExam(state.course, form.dataset.id, answers);
+          state.exam = null;
+          notify("Respuestas guardadas. Tu prueba está pendiente de calificación.");
+          await render();
+          break;
+        }
+        case "editor":
+          await saveEditor(form, data);
+          break;
+        default:
+          throw new Error("Formulario no reconocido.");
+      }
+    } catch (error) {
+      report(error);
+      if (form.dataset.form === "register" && auth.currentUser && !state.profile) {
+        root.innerHTML = `<div class="loading"><p>Se creó la cuenta, pero no se pudo completar el perfil. Revisa Firebase y vuelve a iniciar sesión.</p><button class="btn secondary" data-action="logout">Cerrar sesión</button></div>`;
+      }
+    } finally {
+      if (button) button.disabled = false;
+    }
+  });
