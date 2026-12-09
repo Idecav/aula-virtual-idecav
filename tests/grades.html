@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Pruebas de promedios</title></head>
+<body>
+<pre id="result">Ejecutando...</pre>
+<script type="module">
+  import { courseGradeAverages } from "../js/grades.js";
+
+  const assert = (condition, message) => { if (!condition) throw new Error(message); };
+  const task = (id, grade) => ({ id, grade });
+  const exam = (id, score, questionCount, submittedAt = true) => ({ id, score, questionCount, submittedAt });
+  try {
+    const results = courseGradeAverages(
+      [task("min", 0), task("max", 100), task("mixed", 100), task("pending", null)],
+      [exam("mixed", 1, 3), exam("pending", undefined, 3), exam("unfinished", 2, 3, null)]
+    );
+    assert(results.get("min").average === 1, "0 % debe equivaler a 1,0");
+    assert(results.get("max").average === 7, "100 % debe equivaler a 7,0");
+    assert(Math.abs(results.get("mixed").average - 5) < 1e-10 && results.get("mixed").count === 2, "Tareas y pruebas deben ponderarse por igual sin redondeo intermedio");
+    assert(!results.has("pending") && !results.has("unfinished"), "Las evaluaciones pendientes no deben incluirse");
+    let invalidRejected = false;
+    try { courseGradeAverages([], [exam("invalid", 4, 3)]); } catch { invalidRejected = true; }
+    assert(invalidRejected, "Una nota inválida debe producir un error");
+    document.querySelector("#result").textContent = "Todas las pruebas pasaron.";
+  } catch (error) {
+    document.querySelector("#result").textContent = `Error: ${error.message}`;
+    throw error;
+  }
+</script>
+</body>
+</html>

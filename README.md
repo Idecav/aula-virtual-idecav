@@ -16,6 +16,10 @@ Una vez configurado el job diario, los archivos que aún estén pendientes se el
 
 Al actualizar una entrega se reemplaza su documento completo en Firestore, conservando la fecha de creación y omitiendo los campos del archivo anterior que ya no correspondan.
 
+### Promedios por curso
+
+El profesor puede consultar los promedios desde **Administración → Gestionar Promedios**. Se incluyen tareas y pruebas calificadas del curso con igual ponderación; las entregas pendientes no se incluyen. Cada porcentaje se convierte linealmente a la escala de 1,0 a 7,0 (`1 + 6 × porcentaje / 100`), y el promedio se muestra con un decimal. Las pruebas deben revisarse primero para que su calificación quede disponible.
+
 ### Reglas de Firestore
 
 Las reglas completas están versionadas en `firestore.rules` y se configuran para despliegue mediante `firebase.json`. Los usuarios autenticados pueden leer actividades; solo el administrador puede crearlas o modificarlas. Cada alumno puede leer y enviar únicamente su propia entrega, mientras que el administrador puede revisar y actualizar las entregas recibidas. El rol de administrador sigue determinado por el perfil existente en `users/{uid}` y no puede modificarse desde el perfil propio.

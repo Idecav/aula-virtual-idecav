@@ -14,6 +14,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { firebaseConfig } from "./js/firebase-config.js";
 import { supabaseConfig } from "./js/supabase-config.js";
 import { escapeHtml as esc, richField, richContent, richPayload, readRichFields, installRichEditor } from "./js/rich-text.js";
+import { courseGradeAverages } from "./js/grades.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -26,7 +27,7 @@ const supabaseClient = supabaseConfig.publishableKey
 const assignmentFilesEndpoint = `${supabaseConfig.url}/functions/v1/assignment-files`;
 const root = document.querySelector("#app");
 const toastRoot = document.querySelector("#toast");
-const state = { user: null, profile: null, page: "dashboard", course: null, tab: "topics", registering: false, profileEditing: false, pendingPayments: null, studentAccess: null, assignments: null, publicView: "home", authMode: "login", calendarMonth: "", calendarSelectedDate: "" };
+const state = { user: null, profile: null, page: "dashboard", course: null, tab: "topics", registering: false, profileEditing: false, pendingPayments: null, studentAccess: null, assignments: null, publicView: "home", authMode: "login", calendarMonth: "", calendarSelectedDate: "", menuOpen: false };
 let renderVersion = 0;
 let toastTimer;
 let stopPaymentListener = null;
@@ -276,13 +277,11 @@ function listenForPayments() {
   stopPaymentListener = onSnapshot(collection(db, "paymentRequests"), snapshot => {
     if (state.user?.uid !== uid || !isAdmin()) return;
     state.pendingPayments = docs(snapshot).filter(paymentNeedsAttention).length;
-    const badge = root.querySelector(".payment-notification");
-    if (badge) badge.outerHTML = paymentBadge();
+    root.querySelectorAll(".payment-notification").forEach(badge => { badge.outerHTML = paymentBadge(); });
   }, error => {
     if (state.user?.uid !== uid || !isAdmin()) return;
     state.pendingPayments = -1;
-    const badge = root.querySelector(".payment-notification");
-    if (badge) badge.outerHTML = paymentBadge();
+    root.querySelectorAll(".payment-notification").forEach(badge => { badge.outerHTML = paymentBadge(); });
     console.error(error);
     notify("No se pudieron actualizar las notificaciones de pagos.", true);
   });
@@ -296,7 +295,7 @@ function listenForAssignments() {
   stopAssignmentListener = onSnapshot(collection(db, "assignments"), snapshot => {
     if (state.user?.uid !== uid) return;
     state.assignments = docs(snapshot);
-    if (["admin", "dashboard"].includes(state.page) && !root.querySelector(".assignment-delivery-form:not([hidden])")) render();
+    if (["admin", "dashboard", "assignment-management"].includes(state.page) && !root.querySelector(".assignment-delivery-form:not([hidden])")) render();
   }, error => {
     if (state.user?.uid !== uid) return;
     console.error(error);
@@ -529,6 +528,18 @@ function setMobileNavigationOpen(open) {
   else toggle.focus();
 }
 
+function setSidebarOpen(open) {
+  const shell = root.querySelector(".shell");
+  const toggle = root.querySelector(".sidebar-toggle");
+  if (!shell || !toggle) return;
+
+  state.menuOpen = open;
+  shell.classList.toggle("menu-open", open);
+  toggle.setAttribute("aria-expanded", String(open));
+  if (open) shell.querySelector(".sidebar-close")?.focus();
+  else toggle.focus();
+}
+
 function getCurrentPublicPage() {
   const file = window.location.pathname.split("/").pop()?.toLowerCase();
   return publicPages.find(page => page.file === file)?.id || "home";
@@ -675,18 +686,30 @@ function renderAuth(mode = "login") {
 }
 function shell(content) {
   const nav = [
-    ["dashboard", "⌂", "Inicio"],
-    ["catalog", "▦", "Explorar cursos"],
-    ...(!isAdmin() ? [["my-courses", "▣", "Mis cursos"]] : []),
-    ...(isAdmin() ? [["members", "♙", "Miembros y alumnos"]] : []),
-    ["announcements", "◉", "Anuncios"],
-    ["settings", "⚙", "Configuración"],
-    ...(isAdmin() ? [["admin", "◇", "Administración"], ["payment-info", "＄", "Información de Pagos"]] : [])
+    ["dashboard", "Inicio"],
+    ["catalog", "Explorar cursos"],
+    ...(!isAdmin() ? [["my-courses", "Mis cursos"]] : []),
+    ...(isAdmin() ? [["members", "Miembros y alumnos"]] : []),
+    ["announcements", "Anuncios"],
+    ["settings", "Configuración"],
+    ...(isAdmin() ? [["payment-info", "Información de Pagos"]] : [])
   ];
-  return `<div class="shell"><aside class="sidebar"><div class="brand"><img class="brand-logo" src="Logo%20Negro.png" alt="Idecav, Iglesia de Dios Camino a la Victoria"></div>
-    <div><p class="sidebar-label">MENÚ PRINCIPAL</p><nav class="nav" aria-label="Navegación principal">${nav.map(([page, icon, label]) => `<button data-action="navigate" data-page="${page}" class="${state.page === page || (state.page === "course" && page === (isAdmin() ? "catalog" : "my-courses")) || (state.page === "manage-payments" && page === "payment-info") ? "active" : ""}"><span>${icon}</span>${label}${page === "payment-info" ? paymentBadge() : ""}</button>`).join("")}</nav></div>
-    <div class="sidebar-bottom"><button class="btn ghost" data-action="logout">↪ Cerrar sesión</button></div></aside>
-    <main class="main"><header class="topbar"><p class="eyebrow">Tu espacio de aprendizaje</p><div class="profile">${avatar(state.profile.name, state.profile.photoUrl)}<span class="profile-name">${esc(state.profile.name)}<br><small>${isAdmin() ? "Administrador" : "Estudiante"}</small>${!isAdmin() && state.studentAccess?.enabled ? ` <span class="badge green">Acceso Habilitado</span>` : ""}</span><button class="btn ghost small" data-action="logout">Salir</button></div></header>
+  return `<div class="shell${state.menuOpen ? " menu-open" : ""}"><button type="button" class="sidebar-backdrop" data-action="sidebar-close" aria-label="Cerrar menú de navegación" tabindex="-1"></button><aside class="sidebar" id="sidebar-menu"><div class="sidebar-heading"><div class="brand"><img class="brand-logo" src="Logo%20Negro.png" alt="Idecav, Iglesia de Dios Camino a la Victoria"></div><button type="button" class="sidebar-close" data-action="sidebar-close" aria-label="Cerrar menú de navegación">×</button></div>
+    <div><p class="sidebar-label">MENÚ PRINCIPAL</p><nav class="nav" aria-label="Navegación principal">${nav.map(([page, label]) => {
+      const active = state.page === page || (state.page === "course" && page === (isAdmin() ? "catalog" : "my-courses")) || (state.page === "manage-payments" && page === "payment-info");
+      return `<button data-action="navigate" data-page="${page}"${active ? ' class="active" aria-current="page"' : ""}>${label}${page === "payment-info" ? paymentBadge() : ""}</button>`;
+    }).join("")}</nav></div>
+    <div class="sidebar-bottom"><button class="btn ghost" data-action="logout">Cerrar sesión</button></div></aside>
+    <main class="main"><header class="topbar"><div class="topbar-start"><button type="button" class="sidebar-toggle" data-action="sidebar-toggle" aria-label="Abrir menú de navegación" aria-controls="sidebar-menu" aria-expanded="${state.menuOpen}"><span></span><span></span><span></span></button><p class="eyebrow">Tu espacio de aprendizaje</p></div><div class="topbar-actions">${isAdmin() ? `<button type="button" class="topbar-link" data-action="navigate" data-page="teacher-profile">Perfil del Profesor</button><details class="admin-menu"><summary>Administración</summary><div class="admin-menu-list">
+      <button type="button" data-action="navigate" data-page="admin">Panel general</button>
+      <button type="button" data-action="navigate" data-page="review-tasks">Revisar Tareas</button>
+      <button type="button" data-action="edit-course">Crear Curso</button>
+      <button type="button" data-action="navigate" data-page="create-task">Crear Tarea</button>
+      <button type="button" data-action="navigate" data-page="assignment-management">Fijar Entrega</button>
+      <button type="button" data-action="navigate" data-page="averages">Gestionar Promedios</button>
+      <button type="button" data-action="navigate" data-page="members">Gestión de Alumnos</button>
+      <button type="button" data-action="navigate" data-page="payment-info">Gestión de Pagos ${paymentBadge()}</button>
+    </div></details>` : ""}<div class="profile">${avatar(state.profile.name, state.profile.photoUrl)}<span class="profile-name">${esc(state.profile.name)}<br><small>${isAdmin() ? "Administrador" : "Estudiante"}</small>${!isAdmin() && state.studentAccess?.enabled ? ` <span class="badge green">Acceso Habilitado</span>` : ""}</span><button class="btn ghost small" data-action="logout">Salir</button></div></div></header>
     <div class="content">${content}</div></main></div>`;
 }
 async function getCourses() {
@@ -1036,6 +1059,61 @@ async function adminPage() {
     <div class="section-head"><h2>Cursos</h2><button class="btn small" data-action="edit-course">+ Crear curso</button></div>
     <div class="panel rows">${courses.length ? courses.map(c => `<div class="row"><div><h3>${esc(c.title)}</h3><p>${c.published ? "Publicado" : "Borrador"}</p><div class="rich-content muted">${richContent(c.description || "Sin descripción", c.descriptionHtml)}</div></div><div class="row-actions"><button class="btn secondary small" data-action="manage-course" data-id="${esc(c.id)}">Gestionar contenido</button><button class="btn ghost small" data-action="edit-course" data-id="${esc(c.id)}">Editar</button></div></div>`).join("") : empty("Aún no hay cursos", "Crea el primer curso para comenzar.")}</div>`;
 }
+async function taskCoursesPage(review) {
+  if (!isAdmin()) throw new Error("Solo los administradores pueden gestionar tareas.");
+  const courses = await getCourses();
+  const tasksByCourse = review ? await Promise.all(courses.map(async course =>
+    sorted(docs(await getDocs(courseCollection(course.id, "tasks"))))
+  )) : [];
+  return `${pageHead(review ? "Revisar tareas" : "Crear tarea", review ? "Selecciona una actividad para revisar sus entregas." : "Selecciona el curso en el que deseas crear una tarea.")}
+    <div class="stack">${courses.length ? courses.map((course, index) => `<section class="panel"><div class="section-head"><h2>${esc(course.title)}</h2>${review ? "" : `<button class="btn small" data-action="create-course-task" data-id="${esc(course.id)}">Crear tarea</button>`}</div>
+      ${review ? tasksByCourse[index].length ? `<div class="rows">${tasksByCourse[index].map(task => `<div class="row"><strong>${esc(task.title)}</strong><button class="btn secondary small" data-action="review-course-task" data-course="${esc(course.id)}" data-id="${esc(task.id)}">Revisar entregas</button></div>`).join("")}</div>` : `<p class="muted">Este curso no tiene tareas.</p>` : ""}
+    </section>`).join("") : `<div class="panel">${empty("No hay cursos", "Crea un curso para gestionar sus tareas.")}</div>`}</div>`;
+}
+async function averagesPage() {
+  if (!isAdmin()) throw new Error("Solo los administradores pueden consultar promedios.");
+  const courses = await getCourses();
+  return `${pageHead("Gestionar promedios", "Selecciona un curso para consultar los promedios de sus alumnos.")}
+    <div class="panel rows">${courses.length ? courses.map(course => `<div class="row"><strong>${esc(course.title)}</strong><button class="btn secondary small" data-action="course-averages" data-id="${esc(course.id)}">Ver promedios</button></div>`).join("") : empty("No hay cursos", "Crea un curso para consultar sus promedios.")}</div>`;
+}
+async function courseAveragesPage() {
+  if (!isAdmin()) throw new Error("Solo los administradores pueden consultar promedios.");
+  const [courseSnap, usersSnap, enrollmentsSnap, tasksSnap, examsSnap, quizzesSnap] = await Promise.all([
+    getDoc(courseRef(state.course)), getDocs(collection(db, "users")),
+    getDocs(courseCollection(state.course, "enrollments")), getDocs(courseCollection(state.course, "tasks")),
+    getDocs(courseCollection(state.course, "exams")), getDocs(courseCollection(state.course, "quizzes"))
+  ]);
+  if (!courseSnap.exists()) throw new Error("El curso ya no existe.");
+  const users = new Map(docs(usersSnap).map(user => [user.id, user]));
+  const exams = docs(examsSnap);
+  const quizzes = docs(quizzesSnap);
+  const taskSubmissions = (await Promise.all(docs(tasksSnap).map(async task =>
+    docs(await getDocs(collection(db, "courses", state.course, "tasks", task.id, "submissions")))
+  ))).flat();
+  const examAttempts = (await Promise.all(exams.map(async exam =>
+    docs(await getDocs(collection(db, "courses", state.course, "exams", exam.id, "attempts")))
+  ))).flat();
+  const legacyAttempts = (await Promise.all(quizzes.filter(quiz =>
+    !exams.some(exam => exam.id === quiz.id && exam.migrationComplete === true)
+  ).map(async quiz => {
+    const currentIds = new Set(docs(await getDocs(collection(db, "courses", state.course, "exams", quiz.id, "attempts"))).map(attempt => attempt.id));
+    const legacy = docs(await getDocs(collection(db, "courses", state.course, "quizzes", quiz.id, "attempts")));
+    return legacy.filter(attempt => !currentIds.has(attempt.id)).map(attempt => ({
+      ...attempt, questionCount: (attempt.questions || quiz.questions || []).length
+    }));
+  }))).flat();
+  const averages = courseGradeAverages(taskSubmissions, [...examAttempts, ...legacyAttempts]);
+  const studentIds = new Set([...docs(enrollmentsSnap).map(enrollment => enrollment.id), ...averages.keys()]);
+  const students = Array.from(studentIds, id => ({ id, ...users.get(id) })).sort((a, b) =>
+    (a.name || "").localeCompare(b.name || "", "es")
+  );
+  return `${back("back-averages")} ${pageHead(`Promedios: ${courseSnap.data().title}`, "Consulta las notas de los alumnos de este curso.")}
+    <p class="muted">Tareas y pruebas calificadas tienen igual ponderación. Conversión lineal: 0 % = 1,0 y 100 % = 7,0. Las entregas sin calificar no se incluyen; las pruebas se califican al revisar sus resultados.</p>
+    <div class="panel table-wrap">${students.length ? `<table><thead><tr><th>Alumno</th><th>Evaluaciones calificadas</th><th>Promedio</th></tr></thead><tbody>${students.map(student => {
+      const result = averages.get(student.id);
+      return `<tr><td>${esc(student.name || "Usuario sin perfil")}</td><td>${result?.count || 0}</td><td>${result ? esc(result.average.toFixed(1).replace(".", ",")) : "Sin calificaciones"}</td></tr>`;
+    }).join("")}</tbody></table>` : empty("Sin alumnos inscritos", "Los promedios aparecerán cuando los alumnos participen en el curso.")}</div>`;
+}
 async function membersPage() {
   if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
   const [usersSnap, requestsSnap] = await Promise.all([
@@ -1268,6 +1346,18 @@ async function render() {
       case "my-courses": content = await courseListing(true); break;
       case "announcements": content = await announcementsPage(); break;
       case "settings": content = await settingsPage(); break;
+      case "teacher-profile":
+        if (!isAdmin()) throw new Error("Solo los profesores pueden acceder a esta sección.");
+        content = `${pageHead("Perfil del Profesor", "Consulta y gestiona tus datos personales.")}${await profilePage()}`;
+        break;
+      case "review-tasks": content = await taskCoursesPage(true); break;
+      case "create-task": content = await taskCoursesPage(false); break;
+      case "assignment-management":
+        if (!isAdmin()) throw new Error("Solo los administradores pueden fijar entregas.");
+        content = `${pageHead("Fijar entrega", "Programa fechas para los trabajos y pruebas del calendario.")}${await assignmentDashboard(await getDashboardAssignments())}`;
+        break;
+      case "averages": content = await averagesPage(); break;
+      case "course-averages": content = await courseAveragesPage(); break;
       case "payment": content = await paymentPage(); break;
       case "course": content = await coursePage(); break;
       case "admin": content = await adminPage(); break;
@@ -1293,9 +1383,17 @@ async function render() {
   root.addEventListener("keydown", event => {
     if (event.key === "Escape" && root.querySelector(".public-header.menu-open")) {
       setMobileNavigationOpen(false);
+    } else if (event.key === "Escape" && state.menuOpen) {
+      setSidebarOpen(false);
+    } else if (event.key === "Escape" && root.querySelector(".admin-menu[open]")) {
+      const menu = root.querySelector(".admin-menu");
+      menu.open = false;
+      menu.querySelector("summary").focus();
     }
   });
   root.addEventListener("click", async event => {
+    const adminMenu = root.querySelector(".admin-menu[open]");
+    if (adminMenu && !adminMenu.contains(event.target)) adminMenu.open = false;
     if (event.target.closest(".public-nav a") && root.querySelector(".public-header.menu-open")) {
       setMobileNavigationOpen(false);
     }
@@ -1303,6 +1401,14 @@ async function render() {
     if (!button) return;
     const { action, id, page, tab, kind, role, offset, date } = button.dataset;
     try {
+      if (action === "sidebar-toggle") {
+        setSidebarOpen(!state.menuOpen);
+        return;
+      }
+      if (action === "sidebar-close") {
+        setSidebarOpen(false);
+        return;
+      }
       if (action === "public-menu-toggle") {
         const header = root.querySelector(".public-header");
         setMobileNavigationOpen(!header?.classList.contains("menu-open"));
@@ -1326,11 +1432,13 @@ async function render() {
         return;
       }
       if (action === "logout") {
+        state.menuOpen = false;
         ++renderVersion;
         await signOut(auth);
         return;
       }
       if (action === "navigate") {
+        state.menuOpen = false;
         state.exam = null;
         state.profileEditing = false;
         state.page = page;
@@ -1492,6 +1600,22 @@ async function render() {
       } else if (action === "manage-course") {
         if (id) state.course = id;
         state.page = "manage";
+      } else if (action === "create-course-task") {
+        if (!isAdmin()) throw new Error("Solo los administradores pueden crear tareas.");
+        state.course = id;
+        state.editor = { kind: "tasks" };
+        state.page = "editor";
+      } else if (action === "review-course-task") {
+        if (!isAdmin()) throw new Error("Solo los administradores pueden revisar tareas.");
+        state.course = button.dataset.course;
+        state.task = id;
+        state.page = "review";
+      } else if (action === "course-averages") {
+        if (!isAdmin()) throw new Error("Solo los administradores pueden consultar promedios.");
+        state.course = id;
+        state.page = "course-averages";
+      } else if (action === "back-averages") {
+        state.page = "averages";
       } else if (action === "preview-course") {
         state.tab = "topics";
         state.page = "course";
