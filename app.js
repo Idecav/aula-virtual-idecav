@@ -1164,17 +1164,22 @@ async function directoryPage() {
   students.sort((a, b) => Number(b.id === state.user.uid) - Number(a.id === state.user.uid) ||
     (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" }));
   state.directoryStudents = new Map(students.map(student => [student.id, student]));
+  const courseAverages = [];
   const ownCourses = courses.map(course => {
     const result = courseGradeAverages(course.taskSubmissions, course.examAttempts).get(state.user.uid);
+    if (result) courseAverages.push(result.average);
     const grade = result ? result.average.toFixed(1).replace(".", ",") : "Sin calificaciones";
     return `<li><strong>${esc(course.title)}</strong><br><small>${course.paid ? "Pago confirmado" : "Sin pago confirmado"} · Promedio: ${esc(grade)}</small></li>`;
   }).join("");
+  const generalAverage = courseAverages.length
+    ? (courseAverages.reduce((sum, value) => sum + value, 0) / courseAverages.length).toFixed(1).replace(".", ",")
+    : "Sin calificaciones";
   return `${pageHead("Miembros y alumnos", "Conoce a los integrantes del aula. Los cursos y las notas son privados.")}
     ${students.length ? `<div class="student-grid" style="--student-columns:${Math.min(8, students.length)}">${students.map(student => {
       const own = student.id === state.user.uid;
       return `<article class="student-card${own ? " student-card-own" : ""}">
         ${student.photoUrl ? `<button type="button" class="student-photo-button" data-action="view-student-photo" data-id="${esc(student.id)}" aria-label="Ampliar foto de ${esc(student.name)}">${avatar(student.name, student.photoUrl, "student-photo")}</button>` : avatar(student.name, "", "student-photo")}
-        <h2>${esc(student.name || "Alumno sin nombre")}</h2>${own ? `<span class="badge">Tu cuenta</span><ul class="student-courses">${ownCourses || "<li>Sin cursos o pagos registrados.</li>"}</ul>` : ""}
+        <h2>${esc(student.name || "Alumno sin nombre")}</h2>${own ? `<span class="badge">Tu cuenta</span><p class="student-average"><strong>Promedio general:</strong> ${esc(generalAverage)}</p><ul class="student-courses">${ownCourses || "<li>Sin cursos o pagos registrados.</li>"}</ul>` : ""}
       </article>`;
     }).join("")}</div>` : `<div class="panel">${empty("Sin alumnos registrados", "Los alumnos aparecerán aquí cuando tengan un perfil.")}</div>`}
     <dialog class="student-photo-dialog"><button type="button" class="student-photo-close" data-action="close-student-photo" aria-label="Cerrar foto">×</button><img alt=""></dialog>`;
