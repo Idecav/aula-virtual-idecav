@@ -1508,20 +1508,18 @@ async function editorPage() {
 }
 async function accountEditorPage() {
   if (!isAdmin() || !state.accountUser || state.accountUser === state.user.uid) throw new Error("No se puede gestionar esta cuenta.");
-  const account = await requestClassroomAccess({ action: "account-read", uid: state.accountUser });
-  if (!["student", "teacher", "admin"].includes(account.role) || typeof account.disabled !== "boolean" || typeof account.email !== "string") {
-    throw new Error("El servicio devolvió datos de cuenta incompletos.");
-  }
-  return `${back("back-members")} ${pageHead("Editar acceso", "Los cambios afectan el inicio de sesión y los permisos del usuario.")}
+  const snap = await getDoc(doc(db, "users", state.accountUser));
+  if (!snap.exists()) throw new Error("No se encontró el perfil de esta cuenta.");
+  const account = { email: snap.data().email || "", role: snap.data().role, disabled: snap.data().disabled === true, name: snap.data().name || "" };
+  if (!["student", "teacher", "admin"].includes(account.role)) throw new Error("El perfil tiene un rol no válido.");
+  return `${back("back-members")} ${pageHead("Editar acceso", `Rol y estado de acceso de ${account.name || "este usuario"}.`)}
     <div class="panel"><form class="form-grid" data-form="account">
-      ${field("Correo de acceso", "email", account.email, { type: "email", required: true, maxlength: 254 })}
+      <div class="field"><label>Correo de acceso</label><p>${esc(account.email)}</p></div>
       <div class="field"><label for="account-role">Rol</label><select id="account-role" name="role">
         ${["student", "teacher", "admin"].map(role => `<option value="${role}" ${role === account.role ? "selected" : ""}>${esc(roleLabel(role))}</option>`).join("")}
       </select></div>
       <label class="check"><input type="checkbox" name="disabled" ${account.disabled ? "checked" : ""}> Suspender acceso</label>
-      ${account.profileDisabled !== account.disabled ? `<p class="error">El estado del perfil y de Firebase Authentication no coincide. Comprueba el estado deseado y vuelve a guardarlo.</p>` : ""}
-      <p class="muted">El profesor gestiona cursos, tareas, promedios y perfiles de alumnos, pero no pagos ni roles. Cambiar el correo elimina su verificación anterior.</p>
-      <p class="muted">Para modificar el acceso, el administrador debe haber iniciado sesión durante los últimos cinco minutos.</p>
+      <p class="muted">El profesor gestiona cursos, tareas, promedios y perfiles de alumnos, pero no pagos ni roles. Al suspender el acceso, la persona deja de ver y modificar datos del aula.</p>
       <div><button class="btn">Guardar acceso</button></div>
     </form></div>`;
 }
@@ -2419,11 +2417,10 @@ async function render() {
         }
         case "account": {
           if (!isAdmin() || !state.accountUser || state.accountUser === state.user.uid) throw new Error("No se puede gestionar esta cuenta.");
-          if (!confirm("¿Guardar el correo, rol y estado de acceso de este usuario?")) break;
-          await requestClassroomAccess({
-            action: "account-update", uid: state.accountUser,
-            email: data.get("email").trim(), role: data.get("role"), disabled: data.has("disabled")
-          });
+          if (!confirm("¿Guardar el rol y el estado de acceso de este usuario?")) break;
+          const role = data.get("role");
+          if (!["student", "teacher", "admin"].includes(role)) throw new Error("Rol no válido.");
+          await updateDoc(doc(db, "users", state.accountUser), { role, disabled: data.has("disabled") });
           notify("Acceso actualizado.");
           state.page = "members";
           await render();
