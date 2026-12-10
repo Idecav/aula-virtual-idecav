@@ -331,3 +331,6 @@
 .public-subnav a:hover,.public-subnav a:focus-visible,.public-subnav a[aria-current="page"]{background:transparent;color:#fff}
 .public-subnav a:hover:before,.public-subnav a:focus-visible:before,.public-subnav a[aria-current="page"]:before{background:#3158d4}
 @media(max-width:760px){.public-subnav{padding:0 0 6px 16px}.public-subnav a{justify-content:flex-start;padding:12px 14px;border-bottom:1px solid #e8ecf5;color:#3158d4}.public-subnav a:before{display:none}.public-subnav a:hover,.public-subnav a:focus-visible{background:#3158d4;color:#fff}}
+.public-subnav{left:0;right:0}
+.public-subnav a{white-space:normal;text-align:center;line-height:1.25;padding:10px 18px}
+@media(max-width:760px){.public-subnav a{text-align:left;padding:12px 14px}}
