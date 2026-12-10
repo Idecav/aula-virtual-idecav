@@ -2470,7 +2470,6 @@ async function render() {
         case "assignment-create": {
           if (!isStaff()) throw new Error("Solo el profesor puede programar actividades.");
           const title = data.get("title").trim();
-          const description = (data.get("description") || "").trim();
           const type = data.get("type");
           const dueDate = data.get("dueDate");
           const description = data.get("description").trim();
