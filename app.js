@@ -1130,7 +1130,7 @@ async function coursePage() {
       : course.supportPdfUrl
         ? `<article class="row"><div class="resource-icon">📄</div><div><h3>Material de apoyo</h3><p>${esc(course.supportPdfName || "Material de apoyo.pdf")}</p></div>${resourceLink(course.supportPdfUrl)}</article>`
         : "";
-    body = `<p class="muted">Consulta y descarga los PDF que el administrador comparte como material de apoyo. Los materiales anteriores siguen disponibles.</p>` + supportPdfHtml + (resources.length ? resources.map(resource => `<article class="row"><div class="resource-icon">📄</div><div style="flex:1"><h3>${esc(resource.title)}</h3><p>${esc(resource.name)}${resource.size ? ` · ${fileSize(resource.size)}` : ""}</p>${resource.imageData ? `<img class="material-image" src="${esc(resource.imageData)}" alt="${esc(resource.title)}">` : ""}</div>${resource.imageData ? `<a class="btn secondary small" href="${esc(resource.imageData)}" download="imagen-curso.jpg">Descargar imagen</a>` : resourceLink(resource.downloadUrl)}</article>`).join("") : supportPdfHtml ? "" : empty("Sin documentos", "Los materiales del curso aparecerán aquí."));
+    body = `<p class="muted">Consulta y descarga los documentos que el profesor comparte como material de apoyo. Los materiales anteriores siguen disponibles.</p>` + supportPdfHtml + (resources.length ? resources.map(resource => `<article class="row"><div class="resource-icon">📄</div><div style="flex:1"><h3>${esc(resource.title)}</h3><p>${esc(resource.name)}${resource.size ? ` · ${fileSize(resource.size)}` : ""}</p>${resource.imageData ? `<img class="material-image" src="${esc(resource.imageData)}" alt="${esc(resource.title)}">` : ""}</div>${resource.imageData ? `<a class="btn secondary small" href="${esc(resource.imageData)}" download="imagen-curso.jpg">Descargar imagen</a>` : resource.storageProvider === "supabase" ? `<button type="button" class="btn secondary small" data-action="download-material" data-id="${esc(resource.id)}">Descargar ↓</button>` : resourceLink(resource.downloadUrl)}</article>`).join("") : supportPdfHtml ? "" : empty("Sin documentos", "Los materiales del curso aparecerán aquí."));
   } else if (state.tab === "tasks") {
     const submissions = await Promise.all(tasks.map(async task => {
       if (!enrollment) return null;
@@ -1502,7 +1502,7 @@ async function manageCourse() {
   const [topics, resources, tasks, quizzes] = await Promise.all(["topics", "resources", "tasks", "quizzes"].map(async name => sorted(docs(await getDocs(courseCollection(state.course, name))))));
   await Promise.all(quizzes.map(quiz => migrateExam(state.course, quiz.id)));
   const descriptions = {
-    resources: "Agrega enlaces a PDF en Google Drive para que los alumnos inscritos puedan consultar y descargar material de apoyo.",
+    resources: "Sube documentos (PDF, PowerPoint, Word, etc.) para que los alumnos inscritos puedan descargarlos como material de apoyo.",
     tasks: "Crea actividades con instrucciones para recibir respuestas de los alumnos y revisar sus entregas.",
     quizzes: "Diseña pruebas en línea con preguntas, tiempo límite y publicación para los alumnos inscritos."
   };
@@ -1593,11 +1593,11 @@ async function editorPage() {
     : field("Título", "title", item.title || "", { required: true, maxlength: 150 });
   if (kind === "course") fields += field("Descripción", "description", item.description || "", { richText: true, html: item.descriptionHtml, maxlength: 10000 })
     + `<label class="field"><span>Imagen de portada (opcional)</span><input type="file" name="coverImage" accept="${imageTypes.join(",")}"><small>JPG, PNG o WebP de hasta 10 MB; se comprimirá para el aula.</small>${item.coverImageUrl ? `<img class="course-editor-cover" src="${esc(item.coverImageUrl)}" alt="Portada actual">` : ""}</label>`
-    + `<label class="field"><span>Enlace del PDF de apoyo en Google Drive (opcional)</span><input type="url" name="supportPdfUrl" value="${esc(supportPdfUrl)}" maxlength="2048" placeholder="https://drive.google.com/file/d/..."><small>Sube el PDF a Drive, habilita el acceso para tus alumnos y pega el enlace del archivo.${supportPdfName && !supportPdfUrl ? ` Material anterior: ${esc(supportPdfName)}; pega un enlace para reemplazarlo.` : " Borra el enlace para quitarlo del curso."}</small></label>`
+    + (!supportPdfUrl ? `<p class="muted">Para compartir material de apoyo (PDF, PowerPoint, etc.), usa la sección “Documentos de apoyo” al gestionar el curso.</p>` : `<label class="field"><span>Enlace del PDF de apoyo en Google Drive (material anterior)</span><input type="url" name="supportPdfUrl" value="${esc(supportPdfUrl)}" maxlength="2048" placeholder="https://drive.google.com/file/d/..."><small>Sube el PDF a Drive, habilita el acceso para tus alumnos y pega el enlace del archivo.${supportPdfName && !supportPdfUrl ? ` Material anterior: ${esc(supportPdfName)}; pega un enlace para reemplazarlo.` : " Borra el enlace para quitarlo del curso."}</small></label>`)
     + `<label class="field"><span>Enlace de Google Meet (opcional)</span><input type="url" name="meetingUrl" value="${esc(meetingUrl)}" maxlength="2048" placeholder="https://meet.google.com/..."><small>Solo se aceptan enlaces seguros de meet.google.com. Se mostrará únicamente en cursos habilitados para el alumno.</small></label>`
     + `<label class="check"><input type="checkbox" name="published" ${item.published ? "checked" : ""}> Publicar curso en el catálogo</label>`;
   if (kind === "topics") fields += field("Descripción", "description", item.description || "", { richText: true, html: item.descriptionHtml, maxlength: 10000 }) + `<label class="field"><span>Imagen del tema (opcional)</span><input type="file" name="image" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG o WebP de hasta 10 MB; se comprimirá para Firestore.</small></label>`;
-  if (kind === "resources") fields += `<label class="field"><span>Enlace de PDF en Google Drive</span><input type="url" name="resourceUrl" value="${esc(googleDriveFileUrl(item.downloadUrl) || "")}" maxlength="2048" placeholder="https://drive.google.com/file/d/..." ${!id || googleDriveFileUrl(item.downloadUrl) ? "required" : ""}><small>Sube el PDF a Drive, habilita el acceso para tus alumnos y pega el enlace.${id && !googleDriveFileUrl(item.downloadUrl) ? " Si dejas el enlace vacío, se conserva el material anterior." : ""}</small></label>`;
+  if (kind === "resources") fields += `<label class="field"><span>Documento (PDF, PowerPoint, Word, Excel…)</span><input type="file" name="resourceFile" accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.odt,.rtf,.txt,.jpg,.jpeg,.png,.webp" ${id ? "" : "required"}><small>Máximo 20 MB. El archivo se guarda en el almacenamiento del aula.${id ? ` Documento actual: ${esc(item.name || "sin nombre")}. Si no eliges otro archivo, se conserva.` : ""}</small></label>`;
   if (kind === "tasks") fields += field("Instrucciones", "description", item.description || "", { richText: true, html: item.descriptionHtml, required: true, maxlength: 10000 }) + field("Fecha orientativa (opcional)", "dueDate", item.dueDate || "", { type: "date" });
   if (kind === "quizzes") fields += field("Instrucciones", "description", item.description || "", { richText: true, html: item.descriptionHtml, maxlength: 10000 })
     + field("Tiempo en minutos", "timeLimit", item.timeLimit ?? 30, { type: "number", min: 1, max: 180, required: true })
@@ -1800,6 +1800,15 @@ async function render() {
         } finally {
           button.disabled = false;
         }
+        return;
+      } else if (action === "download-material") {
+        const result = await requestAssignmentFile({ operation: "download-material", courseId: state.course, resourceId: id });
+        if (typeof result.url !== "string") throw new Error("El servicio no devolvió una dirección de descarga.");
+        const downloadUrl = new URL(result.url, `${supabaseConfig.url}/`);
+        if (downloadUrl.origin !== new URL(supabaseConfig.url).origin || downloadUrl.protocol !== "https:") {
+          throw new Error("El servicio devolvió una dirección de descarga no válida.");
+        }
+        window.location.assign(downloadUrl.href);
         return;
       } else if (action === "download-assignment-file") {
         const studentUid = button.dataset.uid || state.user?.uid;
@@ -2073,7 +2082,8 @@ async function render() {
         }
         if (existing.exists()) {
           try {
-            await removeStoredFile(kind === "resources" ? existing.data().storagePath : kind === "topics" ? existing.data().imagePath : null);
+            if (kind === "resources" && existing.data().storageProvider === "supabase") await requestAssignmentFile({ operation: "delete-material", courseId: state.course, path: existing.data().storagePath });
+            else await removeStoredFile(kind === "resources" ? existing.data().storagePath : kind === "topics" ? existing.data().imagePath : null);
           } catch (error) {
             console.error(error);
             await render();
@@ -2178,6 +2188,8 @@ async function render() {
       }
     }
     let oldPath = null;
+    let newMaterialPath = null;
+    let oldMaterialPath = null;
     let courseId = id;
     let supportPdfMetadata = null;
     let removeSupportPdf = false;
@@ -2200,7 +2212,7 @@ async function render() {
       const validMeetingUrl = meetingInput ? googleMeetUrl(meetingInput) : "";
       if (meetingInput && !validMeetingUrl) throw new Error("Usa un enlace HTTPS válido de meet.google.com.");
       if (validMeetingUrl) meetingMetadata = { url: validMeetingUrl };
-      const pdfInput = data.get("supportPdfUrl").trim();
+      const pdfInput = (data.get("supportPdfUrl") || "").trim();
       const previousPdf = existingPdf?.exists() ? existingPdf.data() : null;
       const previousUrl = previousPdf?.downloadUrl || existing?.data()?.supportPdfUrl || "";
       const previousDriveUrl = googleDriveFileUrl(previousUrl);
@@ -2223,15 +2235,20 @@ async function render() {
       const existing = id ? await getDoc(doc(db, "courses", state.course, kind, id)) : null;
       if (id && !existing.exists()) throw new Error("El contenido ya no existe.");
       if (kind === "resources") {
-        const input = data.get("resourceUrl").trim();
-        const url = input ? googleDriveFileUrl(input) : null;
-        if (input && (!url || input.length > 2048)) throw new Error("Pega un enlace HTTPS válido de un archivo de Google Drive.");
-        if (url) {
-          oldPath = existing?.data()?.storagePath || null;
-          Object.assign(payload, { name: "PDF en Google Drive", size: 0, mimeType: "application/pdf", downloadUrl: url });
-          if (id) Object.assign(payload, { imageData: deleteField(), storagePath: deleteField() });
-        } else if (!id || googleDriveFileUrl(existing.data().downloadUrl)) {
-          throw new Error("Pega un enlace de PDF en Google Drive.");
+        const file = data.get("resourceFile");
+        if (file?.name && file.size) {
+          if (file.size > 20 * 1024 * 1024) throw new Error("El documento debe pesar como máximo 20 MB.");
+          const upload = await requestAssignmentFile({ operation: "create-material-upload", courseId: state.course, fileName: file.name, fileType: file.type, fileSize: file.size });
+          const { error } = await supabaseClient.storage.from("entregas-alumnos").uploadToSignedUrl(upload.path, upload.token, file, { contentType: upload.contentType });
+          if (error) throw error;
+          newMaterialPath = upload.path;
+          const previous = existing?.data();
+          if (previous?.storageProvider === "supabase") oldMaterialPath = previous.storagePath || null;
+          else oldPath = previous?.storagePath || null;
+          Object.assign(payload, { name: file.name, size: file.size, mimeType: upload.contentType, storageProvider: "supabase", storagePath: upload.path });
+          if (id) Object.assign(payload, { downloadUrl: deleteField(), imageData: deleteField() });
+        } else if (!id) {
+          throw new Error("Selecciona el documento que quieres subir.");
         }
       } else {
         const file = data.get("image");
@@ -2243,6 +2260,7 @@ async function render() {
         }
       }
     }
+    try {
     if (kind === "announcement") {
       await addDoc(collection(db, "announcements"), payload);
     } else if (kind === "course") {
@@ -2300,6 +2318,11 @@ async function render() {
     } else {
       await addDoc(courseCollection(state.course, kind), { ...payload, createdAt: serverTimestamp() });
     }
+    } catch (error) {
+      if (newMaterialPath) await requestAssignmentFile({ operation: "delete-material", courseId: state.course, path: newMaterialPath }).catch(console.error);
+      throw error;
+    }
+    if (oldMaterialPath) await requestAssignmentFile({ operation: "delete-material", courseId: state.course, path: oldMaterialPath }).catch(console.error);
     if (oldPath) {
       try {
         await removeStoredFile(oldPath);

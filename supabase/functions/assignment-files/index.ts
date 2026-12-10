@@ -3,6 +3,7 @@ import { createRemoteJWKSet, jwtVerify } from "npm:jose@5.9.6";
 
 const FIREBASE_PROJECT_ID = "aula-virtual-idecav";
 const BUCKET = "entregas-alumnos";
+const MATERIAL_ROOT = "course-materials";
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const SIGNED_URL_SECONDS = 60;
 const FIRESTORE_ROOT = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -190,6 +191,14 @@ function assertOwnedPath(path: unknown, assignmentId: string, uid: string) {
   return path;
 }
 
+function assertMaterialPath(path: unknown, courseId: string) {
+  const prefix = `${MATERIAL_ROOT}/${courseId}/`;
+  if (typeof path !== "string" || !path.startsWith(prefix) || path.includes("..") || path.includes("\\")) {
+    throw new HttpError(403, "La ruta del archivo no pertenece a este curso.");
+  }
+  return path;
+}
+
 async function removeObject(path: string) {
   const { error } = await storageAdmin.storage.from(BUCKET).remove([path]);
   if (error) {
@@ -270,6 +279,45 @@ async function handleOperation(request: Request, body: Record<string, unknown>) 
     }
     const path = assertOwnedPath(stringField(submission, "filePath"), assignmentId, studentUid);
     await removeObject(path);
+    return { deleted: true };
+  }
+
+  if (operation === "create-material-upload") {
+    if (user.role !== "admin" && user.role !== "teacher") throw new HttpError(403, "Solo el profesor puede subir material de apoyo.");
+    const courseId = requireDocumentId(body.courseId, "El curso");
+    const { safeName, contentType } = validateFile(body.fileName, body.fileType, body.fileSize);
+    const path = `${MATERIAL_ROOT}/${courseId}/${crypto.randomUUID()}-${safeName}`;
+    const { data, error } = await storageAdmin.storage.from(BUCKET).createSignedUploadUrl(path, { upsert: false });
+    if (error || !data?.token) {
+      console.error("Supabase Storage could not create a signed upload URL for a material.", error);
+      throw new HttpError(502, "No se pudo preparar una carga segura. Inténtalo de nuevo.");
+    }
+    return { path, token: data.token, contentType, expiresIn: 7200 };
+  }
+
+  if (operation === "download-material") {
+    const courseId = requireDocumentId(body.courseId, "El curso");
+    const resourceId = requireDocumentId(body.resourceId, "El documento");
+    // Las reglas de Firestore deciden si este usuario puede leer el documento del curso.
+    const resource = await getFirestoreDocument(`courses/${courseId}/resources/${resourceId}`, user.token);
+    if (!resource || stringField(resource, "storageProvider") !== "supabase") {
+      throw new HttpError(404, "El documento ya no está disponible.");
+    }
+    const path = assertMaterialPath(stringField(resource, "storagePath"), courseId);
+    const { data, error } = await storageAdmin.storage.from(BUCKET).createSignedUrl(path, SIGNED_URL_SECONDS, {
+      download: stringField(resource, "name") || true
+    });
+    if (error || !data?.signedUrl) {
+      console.error("Supabase Storage could not create a signed download URL for a material.", error);
+      throw new HttpError(502, "No se pudo preparar la descarga segura.");
+    }
+    return { url: data.signedUrl, expiresIn: SIGNED_URL_SECONDS };
+  }
+
+  if (operation === "delete-material") {
+    if (user.role !== "admin" && user.role !== "teacher") throw new HttpError(403, "Solo el profesor puede eliminar material de apoyo.");
+    const courseId = requireDocumentId(body.courseId, "El curso");
+    await removeObject(assertMaterialPath(body.path, courseId));
     return { deleted: true };
   }
 

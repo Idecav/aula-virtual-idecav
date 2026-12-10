@@ -50,6 +50,11 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        web.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (ActivityNotFoundException ignored) { }
+        });
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
