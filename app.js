@@ -480,7 +480,62 @@ async function profileFor(user, initialProfile = {}) {
   }
   return snap.data();
 }
+const VIEW_PAGES = {
+  student: ["dashboard", "catalog", "my-courses", "announcements", "settings", "directory", "payment", "me-profile", "me-courses", "me-grades", "me-progress", "course"],
+  staff: ["dashboard", "catalog", "announcements", "settings", "directory", "teacher-profile", "review-tasks", "create-task", "assignment-management", "averages", "members", "admin", "payment-info", "course", "manage"]
+};
+const viewKey = uid => `idecav-view-${uid}`;
+function saveView() {
+  if (!state.user || !VIEW_PAGES[isStaff() ? "staff" : "student"].includes(state.page)) return;
+  try { sessionStorage.setItem(viewKey(state.user.uid), JSON.stringify({ page: state.page, course: state.course, tab: state.tab })); } catch { /* almacenamiento no disponible */ }
+}
+function restoreView(uid) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(viewKey(uid)) || "null");
+    if (!saved || !VIEW_PAGES[isStaff() ? "staff" : "student"].includes(saved.page)) return;
+    if (["course", "manage"].includes(saved.page) && typeof saved.course !== "string") return;
+    state.page = saved.page;
+    state.course = typeof saved.course === "string" ? saved.course : null;
+    if (["topics", "resources", "tasks", "quizzes"].includes(saved.tab)) state.tab = saved.tab;
+  } catch { /* vista guardada dañada */ }
+}
+
+const IDLE_LIMIT_MS = 30 * 60 * 1000;
+const ACTIVITY_KEY = "idecav-last-activity";
+let idleTimer = null;
+let lastActivityWrite = 0;
+const lastActivity = () => Number(localStorage.getItem(ACTIVITY_KEY)) || 0;
+function markActivity() {
+  const now = Date.now();
+  if (now - lastActivityWrite < 5000) return;
+  lastActivityWrite = now;
+  try { localStorage.setItem(ACTIVITY_KEY, String(now)); } catch { /* almacenamiento no disponible */ }
+}
+["pointerdown", "keydown", "scroll", "touchstart", "mousemove"].forEach(name => window.addEventListener(name, markActivity, { passive: true, capture: true }));
+const sessionIdle = () => lastActivity() > 0 && Date.now() - lastActivity() > IDLE_LIMIT_MS;
+let staleAtLoad = sessionIdle();
+async function expireSession() {
+  clearInterval(idleTimer);
+  idleTimer = null;
+  state.sessionNotice = "Ha expirado tu sesión por inactividad. Vuelve a ingresar al Aula para continuar.";
+  state.publicView = "auth";
+  state.authMode = "login";
+  state.menuOpen = false;
+  ++renderVersion;
+  await signOut(auth);
+}
+function watchIdle() {
+  clearInterval(idleTimer);
+  idleTimer = setInterval(() => { if (state.user && sessionIdle()) expireSession(); }, 30000);
+}
+
 async function enter(user, initialProfile = {}) {
+  const expired = staleAtLoad || sessionIdle();
+  staleAtLoad = false;
+  if (expired) { await expireSession(); return; }
+  state.sessionNotice = "";
+  markActivity();
+  watchIdle();
   state.publicView = "home";
   state.authMode = "login";
   state.user = user;
@@ -494,6 +549,7 @@ async function enter(user, initialProfile = {}) {
   state.course = null;
   state.profileEditing = false;
   state.studentAccess = null;
+  restoreView(user.uid);
   listenForPayments();
   listenForAssignments();
   const bibleRef = doc(db, "users", user.uid, "bible", "data");
@@ -509,6 +565,10 @@ onAuthStateChanged(auth, async user => {
   try {
     if (user) await enter(user);
     else {
+      staleAtLoad = false;
+      clearInterval(idleTimer);
+      idleTimer = null;
+      if (state.user) { try { sessionStorage.removeItem(viewKey(state.user.uid)); } catch { /* sin almacenamiento */ } }
       if (stopPaymentListener) stopPaymentListener();
       stopPaymentListener = null;
       if (stopAssignmentListener) stopAssignmentListener();
@@ -700,6 +760,7 @@ function renderAuth(mode = "login") {
    <div class="auth-box"><a class="public-brand auth-dialog-brand" href="./index.html" aria-label="Idecav Aula Virtual, inicio"><img src="Logo%20Negro.png" alt="Idecav, Iglesia de Dios Camino a la Victoria"><span>AULA VIRTUAL</span></a><span class="badge">BIENVENIDO A TU ESPACIO</span>
       <h1 id="auth-dialog-title">${reset ? "Recupera tu acceso" : register ? "Crea tu cuenta" : "Hola de nuevo 👋"}</h1>
       <p class="muted">${reset ? "Te enviaremos un enlace para restablecer tu contraseña." : register ? "Empieza tu camino de aprendizaje." : "Ingresa tus datos para continuar aprendiendo."}</p>
+      ${state.sessionNotice && !register && !reset ? `<p class="error" role="alert">${esc(state.sessionNotice)}</p>` : ""}
       <form method="post" class="form-grid" data-form="${mode}">
         ${register ? field("Nombre completo", "name", "", { required: true, maxlength: 100 }) : ""}
         ${register ? field("Dirección", "address", "", { required: true, maxlength: 300 }) : ""}
@@ -1537,6 +1598,7 @@ async function accountEditorPage() {
 }
 async function render() {
   const version = ++renderVersion;
+  saveView();
   if (!isStaff()) state.studentAccess = null;
   root.innerHTML = shell(`<div class="loading" style="min-height:300px"><span class="spinner"></span><p>Cargando...</p></div>`);
   try {
