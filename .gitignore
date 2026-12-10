@@ -3,3 +3,7 @@ Imágenes/Graduados/IMG_*.jpg
 supabase/.temp/
 functions/node_modules/
 functions/lib/
+App/webview-project/.gradle/
+App/webview-project/build/
+App/webview-project/app/build/
+App/webview-project/local.properties
