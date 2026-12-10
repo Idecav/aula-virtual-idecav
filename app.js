@@ -29,7 +29,7 @@ const supabaseClient = supabaseConfig.publishableKey
 const assignmentFilesEndpoint = `${supabaseConfig.url}/functions/v1/assignment-files`;
 const root = document.querySelector("#app");
 const toastRoot = document.querySelector("#toast");
-const state = { user: null, profile: null, page: "dashboard", course: null, tab: "topics", registering: false, profileEditing: false, pendingPayments: null, studentAccess: null, assignments: null, publicView: "home", authMode: "login", calendarMonth: "", calendarSelectedDate: "", menuOpen: false };
+const state = { user: null, profile: null, page: "dashboard", course: null, tab: "topics", registering: false, profileEditing: false, pendingPayments: null, studentAccess: null, assignments: null, publicView: "home", authMode: "login", calendarMonth: "", calendarSelectedDate: "", menuOpen: false, certEdit: null };
 let renderVersion = 0;
 let toastTimer;
 let stopPaymentListener = null;
@@ -118,7 +118,7 @@ const sorted = items => items.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || 
 const byNewest = items => items.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
 const field = (label, name, value = "", options = {}) => options.richText ? richField(label, name, value, options) : `<div class="field"><label for="${esc(options.id || name)}">${esc(label)}</label>${options.textarea
   ? `<textarea id="${esc(options.id || name)}" name="${esc(name)}" ${options.required ? "required" : ""} ${options.disabled ? "disabled" : ""} ${options.maxlength ? `maxlength="${options.maxlength}"` : ""}>${esc(value)}</textarea>`
-  : `<input id="${esc(options.id || name)}" name="${esc(name)}" type="${options.type || "text"}" value="${esc(value)}" ${options.required ? "required" : ""} ${options.disabled ? "disabled" : ""} ${options.min !== undefined ? `min="${options.min}"` : ""} ${options.max !== undefined ? `max="${options.max}"` : ""} ${options.maxlength ? `maxlength="${options.maxlength}"` : ""}>`}</div>`;
+  : `<input id="${esc(options.id || name)}" name="${esc(name)}" type="${options.type || "text"}" value="${esc(value)}" ${options.required ? "required" : ""} ${options.readonly ? "readonly" : ""} ${options.disabled ? "disabled" : ""} ${options.min !== undefined ? `min="${options.min}"` : ""} ${options.max !== undefined ? `max="${options.max}"` : ""} ${options.maxlength ? `maxlength="${options.maxlength}"` : ""}>`}</div>`;
 const empty = (title, text) => `<div class="empty"><span aria-hidden="true">✦</span><strong>${esc(title)}</strong>${esc(text)}</div>`;
 const pageHead = (title, subtitle, action = "", subtitleHtml = "") => `<div class="page-head"><div><h1>${esc(title)}</h1><div class="rich-content muted">${richContent(subtitle, subtitleHtml)}</div></div>${action}</div>`;
 const back = (action, label = "Volver") => `<button class="btn ghost small" data-action="${action}">← ${esc(label)}</button>`;
@@ -1491,25 +1491,27 @@ async function certificatesPage() {
   if (!isAdmin()) throw new Error("Solo los administradores pueden gestionar certificados.");
   const people = docs(await getDocs(collection(db, "certificates"))).sort((a, b) => (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" }));
   const lists = await Promise.all(people.map(async person => docs(await getDocs(collection(db, "certificates", person.id, "items"))).sort((a, b) => (b.issuedAt || "").localeCompare(a.issuedAt || ""))));
+  const edit = state.certEdit;
   const groups = new Map();
   people.forEach((person, index) => lists[index].forEach(item => {
     const key = (item.title || "Sin curso").trim();
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(`<tr><td>${esc(person.rut || formatRut(person.id))}</td><td>${esc(person.name)}</td><td><span class="badge ${item.type === "Diploma" ? "green" : "orange"}">${esc(item.type)}</span></td><td>${esc(certificateDate(item.issuedAt))}</td><td><div class="row-actions"><button type="button" class="btn secondary small" data-action="download-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Descargar</button><button type="button" class="btn danger small" data-action="delete-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Eliminar</button></div></td></tr>`);
+    if (!groups.has(key)) groups.set(key, { size: 0, rows: [] });
+    groups.get(key).size += Number(item.fileSize) || 0;
+    groups.get(key).rows.push(`<tr><td>${esc(person.rut || formatRut(person.id))}</td><td>${esc(person.name)}</td><td><span class="badge ${item.type === "Diploma" ? "green" : "orange"}">${esc(item.type)}</span></td><td>${esc(certificateDate(item.issuedAt))}</td><td><div class="row-actions"><button type="button" class="btn secondary small" data-action="download-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Descargar</button><button type="button" class="btn secondary small" data-action="edit-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Editar</button><button type="button" class="btn danger small" data-action="delete-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Eliminar</button></div></td></tr>`);
   }));
-  const rows = [...groups].sort((x, y) => x[0].localeCompare(y[0], "es", { sensitivity: "base" })).map(([course, list]) => `<details class="cert-group"><summary>${esc(course)} <span class="muted">(${list.length})</span></summary><div class="table-wrap"><table><thead><tr><th>RUT</th><th>Alumno</th><th>Tipo</th><th>Emisión</th><th>Acciones</th></tr></thead><tbody>${list.join("")}</tbody></table></div></details>`);
+  const rows = [...groups].sort((x, y) => x[0].localeCompare(y[0], "es", { sensitivity: "base" })).map(([course, { size, rows: list }]) => `<details class="cert-group"><summary><span>${esc(course)} <span class="muted">(${list.length})</span></span><span class="cert-size">${fileSize(size)}</span></summary><div class="table-wrap"><table><thead><tr><th>RUT</th><th>Alumno</th><th>Tipo</th><th>Emisión</th><th>Acciones</th></tr></thead><tbody>${list.join("")}</tbody></table></div></details>`);
   return `${pageHead("Certificados y diplomas", "Emite documentos que cualquier persona puede validar y descargar en la página pública “Validación de Documentos” con el RUT del alumno.")}
     <div class="stack">
-      <section class="panel"><h2>Emitir documento</h2>
-        <form class="form-grid" data-form="certificate">
-          ${field("RUT del alumno (C.I.)", "rut", "", { required: true, maxlength: 14 })}
-          ${field("Nombre completo del alumno", "name", "", { required: true, maxlength: 100 })}
-          <div class="field"><label for="certificate-type">Tipo de documento</label><select id="certificate-type" name="type"><option>Certificado</option><option>Diploma</option></select></div>
-          ${field("Curso", "title", "", { required: true, maxlength: 150 })}
-          ${field("Descripción (cursos impartidos)", "description", "", { textarea: true, maxlength: 2000 })}
-          ${field("Fecha de emisión", "issuedAt", new Date().toISOString().slice(0, 10), { type: "date", required: true })}
-          <label class="field"><span>Archivo (PDF o imagen)</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required><small>Máximo 20 MB.</small></label>
-          <div><button class="btn">Emitir y publicar</button></div>
+      <section class="panel"><h2>${edit ? "Editar documento" : "Emitir documento"}</h2>
+        <form class="form-grid" data-form="certificate" ${edit ? `data-id="${esc(edit.id)}"` : ""}>
+          ${field("RUT del alumno (C.I.)", "rut", edit ? formatRut(edit.rutKey) : "", { required: true, maxlength: 14, readonly: Boolean(edit) })}
+          ${field("Nombre completo del alumno", "name", edit?.name || "", { required: true, maxlength: 100 })}
+          <div class="field"><label for="certificate-type">Tipo de documento</label><select id="certificate-type" name="type"><option ${edit?.type !== "Diploma" ? "selected" : ""}>Certificado</option><option ${edit?.type === "Diploma" ? "selected" : ""}>Diploma</option></select></div>
+          ${field("Curso", "title", edit?.title || "", { required: true, maxlength: 150 })}
+          ${field("Descripción (cursos impartidos)", "description", edit?.description || "", { textarea: true, maxlength: 2000 })}
+          ${field("Fecha de emisión", "issuedAt", edit?.issuedAt || new Date().toISOString().slice(0, 10), { type: "date", required: true })}
+          <label class="field"><span>${edit ? "Reemplazar archivo (opcional)" : "Archivo (PDF o imagen)"}</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp" ${edit ? "" : "required"}><small>${edit ? `Actual: ${esc(edit.fileName || "archivo")}. ` : ""}Máximo 20 MB.</small></label>
+          <div class="row-actions"><button class="btn">${edit ? "Guardar cambios" : "Emitir y publicar"}</button>${edit ? `<button type="button" class="btn secondary" data-action="cancel-certificate-edit">Cancelar</button>` : ""}</div>
         </form></section>
       <section class="panel"><h2>Documentos emitidos</h2>
         ${rows.length ? rows.join("") : empty("Sin documentos", "Los certificados y diplomas que emitas aparecerán aquí.")}</section>
@@ -1521,6 +1523,7 @@ async function paymentInfoPage() {
     getDocs(collection(db, "users")), getDocs(collection(db, "paymentRequests")), getCourses()
   ]);
   const users = new Map(docs(usersSnap).map(user => [user.id, user]));
+  const edit = state.certEdit;
   const groups = new Map();
   for (const request of docs(requestsSnap)) {
     if (request.status !== "pending" && request.status !== "paid") continue;
@@ -1876,6 +1879,19 @@ async function render() {
         return;
       } else if (action === "download-certificate") {
         window.location.assign(await publicCertificateUrl(button.dataset.rut, id));
+        return;
+      } else if (action === "edit-certificate") {
+        if (!isAdmin()) throw new Error("Solo los administradores pueden editar certificados.");
+        const rutKey = button.dataset.rut;
+        const [person, item] = await Promise.all([getDoc(doc(db, "certificates", rutKey)), getDoc(doc(db, "certificates", rutKey, "items", id))]);
+        if (!item.exists()) throw new Error("El documento ya no existe.");
+        state.certEdit = { rutKey, id, name: person.data()?.name || "", ...item.data() };
+        await render();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      } else if (action === "cancel-certificate-edit") {
+        state.certEdit = null;
+        await render();
         return;
       } else if (action === "delete-certificate") {
         if (!isAdmin()) throw new Error("Solo los administradores pueden eliminar certificados.");
@@ -2731,11 +2747,40 @@ async function render() {
           const type = data.get("type");
           const issuedAt = data.get("issuedAt");
           const file = data.get("file");
+          const itemId = form.dataset.id || "";
           if (!name || !title) throw new Error("Completa el nombre y el curso.");
           if (!["Certificado", "Diploma"].includes(type)) throw new Error("Tipo de documento no válido.");
           if (!/^\d{4}-\d{2}-\d{2}$/.test(issuedAt)) throw new Error("Indica una fecha de emisión válida.");
-          if (!file?.name || !file.size) throw new Error("Selecciona el archivo del documento.");
-          if (file.size > 20 * 1024 * 1024) throw new Error("El archivo debe pesar como máximo 20 MB.");
+          const hasFile = Boolean(file?.name && file.size);
+          if (!hasFile && !itemId) throw new Error("Selecciona el archivo del documento.");
+          if (hasFile && file.size > 20 * 1024 * 1024) throw new Error("El archivo debe pesar como máximo 20 MB.");
+          if (itemId) {
+            const itemRef = doc(db, "certificates", rutKey, "items", itemId);
+            const current = await getDoc(itemRef);
+            if (!current.exists()) throw new Error("El documento ya no existe.");
+            const changes = { type, title, description, issuedAt, updatedAt: serverTimestamp() };
+            let newPath = null;
+            try {
+              if (hasFile) {
+                const upload = await requestAssignmentFile({ operation: "create-certificate-upload", rutKey, fileName: file.name, fileType: file.type, fileSize: file.size });
+                const { error } = await supabaseClient.storage.from("entregas-alumnos").uploadToSignedUrl(upload.path, upload.token, file, { contentType: upload.contentType });
+                if (error) throw error;
+                newPath = upload.path;
+                Object.assign(changes, { fileName: file.name, fileSize: file.size, storagePath: newPath });
+              }
+              await setDoc(doc(db, "certificates", rutKey), { name, updatedAt: serverTimestamp() }, { merge: true });
+              await updateDoc(itemRef, changes);
+            } catch (error) {
+              if (newPath) await requestAssignmentFile({ operation: "delete-certificate", rutKey, path: newPath }).catch(console.error);
+              throw error;
+            }
+            const oldPath = current.data().storagePath;
+            if (newPath && oldPath) await requestAssignmentFile({ operation: "delete-certificate", rutKey, path: oldPath }).catch(console.error);
+            state.certEdit = null;
+            notify("Documento actualizado.");
+            await render();
+            break;
+          }
           let path = null;
           try {
             const upload = await requestAssignmentFile({ operation: "create-certificate-upload", rutKey, fileName: file.name, fileType: file.type, fileSize: file.size });
