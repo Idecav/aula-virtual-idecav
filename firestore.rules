@@ -65,6 +65,11 @@ service cloud.firestore {
       );
       allow delete: if isAdmin();
     }
+    match /users/{uid}/bible/{docId} {
+      allow read, delete: if signedIn() && request.auth.uid == uid && docId == 'data';
+      allow create, update: if signedIn() && request.auth.uid == uid && docId == 'data' &&
+        request.resource.data.keys().hasOnly(['h', 'f', 'n', 'pos']);
+    }
     match /directory/{uid} {
       allow read: if signedIn();
       allow create, update: if signedIn() &&

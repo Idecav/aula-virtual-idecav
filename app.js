@@ -16,6 +16,7 @@ import { supabaseConfig } from "./js/supabase-config.js";
 import { escapeHtml as esc, richField, richContent, richPayload, readRichFields, installRichEditor } from "./js/rich-text.js";
 import { courseGradeAverages } from "./js/grades.js?v=2";
 import { createGradeReport } from "./js/grade-report.js?v=1";
+import { installBible, removeBible, dailyVerseCard } from "./js/bible.js?v=6";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -490,6 +491,12 @@ async function enter(user, initialProfile = {}) {
   state.studentAccess = null;
   listenForPayments();
   listenForAssignments();
+  const bibleRef = doc(db, "users", user.uid, "bible", "data");
+  installBible({
+    uid: user.uid, deleteField,
+    load: async () => { const snap = await getDoc(bibleRef); return snap.exists() ? snap.data() : null; },
+    save: changes => setDoc(bibleRef, changes, { merge: true })
+  });
   await render();
 }
 onAuthStateChanged(auth, async user => {
@@ -503,6 +510,7 @@ onAuthStateChanged(auth, async user => {
       stopAssignmentListener = null;
       state.pendingPayments = null;
       state.assignments = null;
+      removeBible();
       state.user = null;
       state.profile = null;
       if (state.publicView === "auth") renderAuth(state.authMode);
@@ -732,7 +740,12 @@ function shell(content) {
       <button type="button" data-action="navigate" data-page="averages">Gestionar Promedios</button>
       <button type="button" data-action="navigate" data-page="members">Gestión de Alumnos</button>
       ${isAdmin() ? `<button type="button" data-action="navigate" data-page="payment-info">Gestión de Pagos ${paymentBadge()}</button>` : ""}
-    </div></details>` : ""}<div class="profile">${avatar(state.profile.name, state.profile.photoUrl)}<span class="profile-name">${esc(state.profile.name)}<br><small>${esc(roleLabel(state.profile.role))}</small>${!isStaff() && state.studentAccess?.enabled ? ` <span class="badge green">Acceso Habilitado</span>` : ""}</span><button class="btn ghost small" data-action="logout">Salir</button></div></div></header>
+    </div></details>` : `<details class="admin-menu student-menu"><summary>Mi espacio</summary><div class="admin-menu-list">
+      <button type="button" data-action="navigate" data-page="me-profile">👤 Mi Perfil</button>
+      <button type="button" data-action="navigate" data-page="me-courses">📚 Mis Cursos</button>
+      <button type="button" data-action="navigate" data-page="me-grades">📝 Mis Calificaciones</button>
+      <button type="button" data-action="navigate" data-page="me-progress">📈 Mi Progreso</button>
+    </div></details>`}<div class="profile">${avatar(state.profile.name, state.profile.photoUrl)}<span class="profile-name">${esc(state.profile.name)}<br><small>${esc(roleLabel(state.profile.role))}</small>${!isStaff() && state.studentAccess?.enabled ? ` <span class="badge green">Acceso Habilitado</span>` : ""}</span><button class="btn ghost small" data-action="logout">Salir</button></div></div></header>
     <div class="content">${content}</div></main></div>`;
 }
 async function getCourses() {
@@ -934,6 +947,7 @@ async function dashboard() {
   const announcements = byNewest(docs(announcementSnap)).slice(0, 3);
   return `${pageHead(`Hola, ${state.profile.name.split(" ")[0]} 👋`, isStaff() ? "Administra los cursos y la comunidad de tu aula." : "Tu aprendizaje comienza aquí.")}
     <div class="hero"><div><span class="badge">${isStaff() ? "ADMINISTRACIÓN DEL AULA" : "TU AULA, A TU RITMO"}</span><h2>${isStaff() ? "Tu aula, organizada en un solo lugar." : "Un buen día para aprender algo nuevo."}</h2><p>${isStaff() ? "Gestiona los cursos, revisa las novedades y acompaña a tus alumnos." : "Explora tus cursos, sigue tu progreso y descubre todo lo que puedes lograr."}</p>${isStaff() ? "" : `<button class="btn secondary hero-courses" data-action="navigate" data-page="my-courses">Ver Cursos disponibles →</button>`}</div><div class="hero-symbol">✳</div></div>
+    ${isStaff() ? "" : await dailyVerseCard()}
     ${isStaff() ? "" : `<section class="panel curriculum-panel"><span class="badge">MALLA CURRICULAR</span><h2>${esc(curriculum?.title || "Plan de formación")}</h2><div class="rich-content">${richContent(curriculum?.body || "El administrador aún no ha publicado la malla curricular.", curriculum?.bodyHtml)}</div></section>`}
     <div class="stats"><div class="stat"><span class="stat-icon">▣</span><div><strong>${isStaff() ? courses.length : mine.length}</strong><small>${isStaff() ? "Cursos administrados" : "Mis cursos"}</small></div></div><div class="stat"><span class="stat-icon">▦</span><div><strong>${isStaff() ? courses.filter(c => c.published).length : mine.length}</strong><small>Cursos disponibles</small></div></div><div class="stat"><span class="stat-icon">◉</span><div><strong>${announcements.length}</strong><small>Anuncios recientes</small></div></div></div>
     ${await assignmentDashboard(assignmentItems)}
@@ -1168,7 +1182,8 @@ async function ownCourseGrades() {
       const enrollment = await getDoc(doc(db, ...base, "enrollments", uid));
       if (!enrollment.exists()) return null;
       const [tasksSnap, examsSnap] = await Promise.all([
-        getDocs(collection(db, ...base, "tasks")), getDocs(collection(db, ...base, "exams"))
+        getDocs(collection(db, ...base, "tasks")),
+        getDocs(query(collection(db, ...base, "exams"), where("published", "==", true)))
       ]);
       const exams = docs(examsSnap);
       const taskSubmissions = (await Promise.all(docs(tasksSnap).map(async task => {
@@ -1179,13 +1194,72 @@ async function ownCourseGrades() {
         const snap = await getDoc(doc(db, ...base, "exams", exam.id, "attempts", uid));
         return snap.exists() ? { ...snap.data(), id: uid, title: exam.title } : null;
       }))).filter(Boolean);
-      return { title: course.title || "Curso sin título", paid: true, taskSubmissions, examAttempts };
+      return { id: course.id, title: course.title || "Curso sin título", paid: true, taskCount: tasksSnap.size, examCount: exams.length, taskSubmissions, examAttempts };
     } catch (error) {
       console.warn("No se pudieron leer las notas de un curso.", error);
       return null;
     }
   }));
   return results.filter(Boolean);
+}
+const gradeText = value => value.toFixed(1).replace(".", ",");
+const noteFromPercentage = percentage => 1 + 6 * percentage / 100;
+async function studentSpacePage(page) {
+  if (page === "me-profile") return `${pageHead("Mi perfil", "Edita tus datos y tu foto.")}${await profilePage()}`;
+  if (page === "me-courses") {
+    const { courses, available } = state.studentAccess;
+    const owned = new Set(available.map(course => course.id));
+    const toBuy = courses.filter(course => !owned.has(course.id));
+    const grid = (list, enrolled) => list.length ? `<div class="cards">${list.map(course => courseCard(course, enrolled)).join("")}</div>` : "";
+    return `${pageHead("Mis cursos", "Tus cursos habilitados y los disponibles para adquirir.")}
+      <div class="section-head"><h2>Cursos pagados y habilitados</h2></div>
+      ${grid(available, true) || `<div class="panel">${empty("Aún no tienes cursos habilitados", "Cuando tu pago sea confirmado, tus cursos aparecerán aquí.")}</div>`}
+      <div class="section-head"><h2>Disponibles para compra</h2><button class="link-button" data-action="navigate" data-page="payment">Informar un pago →</button></div>
+      ${grid(toBuy, false) || `<div class="panel">${empty("No hay más cursos por adquirir", "Ya tienes acceso a todos los cursos publicados.")}</div>`}`;
+  }
+  const results = await ownCourseGrades();
+  if (page === "me-grades") {
+    const averages = [];
+    const blocks = results.map(course => {
+      const rows = [];
+      const add = (title, type, result, percentage) => rows.push(`<tr><td>${esc(title || "Sin título")}</td><td>${type}</td><td>${result}</td><td>${percentage === null ? "—" : `<strong>${gradeText(noteFromPercentage(percentage))}</strong>`}</td></tr>`);
+      course.taskSubmissions.forEach(task => {
+        const graded = typeof task.grade === "number";
+        add(task.title, "Tarea", graded ? `${esc(task.grade)} / 100` : "Pendiente de revisión", graded ? task.grade : null);
+      });
+      course.examAttempts.forEach(attempt => {
+        const graded = !!attempt.submittedAt && Number.isInteger(attempt.score) && attempt.questionCount > 0;
+        add(attempt.title, "Prueba", graded ? `${attempt.score} de ${attempt.questionCount} correctas (${Math.round(attempt.score / attempt.questionCount * 100)}%)` : "Sin finalizar", graded ? attempt.score / attempt.questionCount * 100 : null);
+      });
+      let average = null;
+      try { average = courseGradeAverages(course.taskSubmissions, course.examAttempts).get(state.user.uid)?.average ?? null; } catch (error) { console.warn(error); }
+      if (average !== null) averages.push(average);
+      return `<section class="panel"><div class="section-head" style="margin-top:0"><h2>${esc(course.title)}</h2><span class="badge ${average === null ? "orange" : "green"}">Promedio: ${average === null ? "Sin calificaciones" : gradeText(average)}</span></div>
+        ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Evaluación</th><th>Tipo</th><th>Resultado</th><th>Nota</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` : `<p class="muted">Aún no tienes pruebas ni tareas realizadas en este curso.</p>`}</section>`;
+    });
+    const general = averages.length ? gradeText(averages.reduce((sum, value) => sum + value, 0) / averages.length) : "Sin calificaciones";
+    return `${pageHead("Mis calificaciones", "Resultados de tus pruebas y tareas en escala de 1,0 a 7,0.")}
+      <div class="stats"><div class="stat"><span class="stat-icon">★</span><div><strong>${esc(general)}</strong><small>Promedio general</small></div></div></div>
+      <div class="stack">${blocks.join("") || `<div class="panel">${empty("Sin calificaciones todavía", "Tus resultados aparecerán aquí cuando realices pruebas o tareas.")}</div>`}</div>`;
+  }
+  const published = state.studentAccess.courses;
+  const progress = published.map(course => {
+    const mine = results.find(item => item.id === course.id);
+    const total = mine ? mine.taskCount + mine.examCount : 0;
+    const done = mine ? mine.taskSubmissions.length + mine.examAttempts.filter(attempt => attempt.submittedAt).length : 0;
+    const percent = total ? Math.min(100, Math.round(done / total * 100)) : 0;
+    return { course, enrolled: !!mine, total, done, percent, completed: total > 0 && done >= total };
+  });
+  const completed = progress.filter(item => item.completed).length;
+  const overall = published.length ? Math.round(completed / published.length * 100) : 0;
+  return `${pageHead("Mi progreso", "Avanzas al completar todas las tareas y pruebas de cada curso.")}
+    <section class="panel"><div class="section-head" style="margin-top:0"><h2>Progreso general</h2><strong class="progress-figure">${overall}%</strong></div>
+      <div class="progress" role="progressbar" aria-valuenow="${overall}" aria-valuemin="0" aria-valuemax="100"><span style="width:${overall}%"></span></div>
+      <p class="muted">${completed} de ${published.length} curso${published.length === 1 ? "" : "s"} disponible${published.length === 1 ? "" : "s"} completado${completed === 1 ? "" : "s"}.</p></section>
+    <div class="section-head"><h2>Detalle por curso</h2></div>
+    <div class="stack">${progress.map(item => `<section class="panel"><div class="section-head" style="margin:0 0 6px"><h3 style="margin:0">${esc(item.course.title)}</h3><span class="badge ${item.completed ? "green" : item.enrolled ? "" : "orange"}">${item.completed ? "Completado" : item.enrolled ? `${item.percent}%` : "No habilitado"}</span></div>
+      <div class="progress"><span style="width:${item.percent}%"></span></div>
+      <small class="muted">${item.enrolled ? (item.total ? `${item.done} de ${item.total} actividades realizadas` : "Este curso aún no tiene actividades") : "Se habilita al confirmarse tu pago."}</small></section>`).join("") || `<div class="panel">${empty("No hay cursos disponibles", "Pronto habrá cursos para comenzar.")}</div>`}</div>`;
 }
 async function directoryPage() {
   const students = [];
@@ -1468,6 +1542,10 @@ async function render() {
       case "my-courses": content = await courseListing(true); break;
       case "announcements": content = await announcementsPage(); break;
       case "settings": content = await settingsPage(); break;
+      case "me-profile": case "me-courses": case "me-grades": case "me-progress":
+        if (isStaff()) throw new Error("Esta sección es solo para alumnos.");
+        content = await studentSpacePage(state.page);
+        break;
       case "teacher-profile":
         if (!isStaff()) throw new Error("Solo los profesores pueden acceder a esta sección.");
         content = `${pageHead("Perfil del Profesor", "Consulta y gestiona tus datos personales.")}${await profilePage()}`;
