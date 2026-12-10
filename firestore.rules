@@ -68,6 +68,14 @@ service cloud.firestore {
       );
       allow delete: if isAdmin();
     }
+    match /certificates/{rutKey} {
+      allow get: if rutKey.matches('^[0-9]{7,8}[0-9K]$');
+      allow list, write: if isAdmin();
+      match /items/{itemId} {
+        allow read: if rutKey.matches('^[0-9]{7,8}[0-9K]$');
+        allow write: if isAdmin();
+      }
+    }
     match /users/{uid}/bible/{docId} {
       allow read, delete: if signedIn() && request.auth.uid == uid && docId == 'data';
       allow create, update: if signedIn() && request.auth.uid == uid && docId == 'data' &&

@@ -4,6 +4,8 @@ import { createRemoteJWKSet, jwtVerify } from "npm:jose@5.9.6";
 const FIREBASE_PROJECT_ID = "aula-virtual-idecav";
 const BUCKET = "entregas-alumnos";
 const MATERIAL_ROOT = "course-materials";
+const CERTIFICATE_ROOT = "certificates";
+const RUT_KEY = /^[0-9]{7,8}[0-9K]$/;
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const SIGNED_URL_SECONDS = 60;
 const FIRESTORE_ROOT = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -70,9 +72,9 @@ function stringField(document: FirestoreDocument, name: string) {
   return typeof value?.stringValue === "string" ? value.stringValue : "";
 }
 
-async function getFirestoreDocument(documentPath: string, token: string): Promise<FirestoreDocument | null> {
+async function getFirestoreDocument(documentPath: string, token?: string): Promise<FirestoreDocument | null> {
   const response = await fetch(firestoreUrl(documentPath), {
-    headers: { Authorization: `Bearer ${token}` }
+    headers: token ? { Authorization: `Bearer ${token}` } : {}
   });
   if (response.status === 404) return null;
   if (!response.ok) {
@@ -199,6 +201,19 @@ function assertMaterialPath(path: unknown, courseId: string) {
   return path;
 }
 
+function requireRutKey(value: unknown) {
+  if (typeof value !== "string" || !RUT_KEY.test(value)) throw new HttpError(400, "El RUT no es válido.");
+  return value;
+}
+
+function assertCertificatePath(path: unknown, rutKey: string) {
+  const prefix = `${CERTIFICATE_ROOT}/${rutKey}/`;
+  if (typeof path !== "string" || !path.startsWith(prefix) || path.includes("..") || path.includes("\\")) {
+    throw new HttpError(403, "La ruta del archivo no corresponde a este documento.");
+  }
+  return path;
+}
+
 async function removeObject(path: string) {
   const { error } = await storageAdmin.storage.from(BUCKET).remove([path]);
   if (error) {
@@ -208,8 +223,28 @@ async function removeObject(path: string) {
 }
 
 async function handleOperation(request: Request, body: Record<string, unknown>) {
-  const user = await authenticate(request);
   const operation = body.operation;
+
+  // Validación pública: no requiere sesión. Firestore solo permite leer el documento si se conoce su ruta exacta.
+  if (operation === "download-certificate") {
+    const rutKey = requireRutKey(body.rutKey);
+    const itemId = requireDocumentId(body.itemId, "El documento");
+    const item = await getFirestoreDocument(`certificates/${rutKey}/items/${itemId}`);
+    if (!item || stringField(item, "storageProvider") !== "supabase") {
+      throw new HttpError(404, "El documento ya no está disponible.");
+    }
+    const path = assertCertificatePath(stringField(item, "storagePath"), rutKey);
+    const { data, error } = await storageAdmin.storage.from(BUCKET).createSignedUrl(path, SIGNED_URL_SECONDS, {
+      download: stringField(item, "fileName") || true
+    });
+    if (error || !data?.signedUrl) {
+      console.error("Supabase Storage could not create a signed download URL for a certificate.", error);
+      throw new HttpError(502, "No se pudo preparar la descarga segura.");
+    }
+    return { url: data.signedUrl, expiresIn: SIGNED_URL_SECONDS };
+  }
+
+  const user = await authenticate(request);
 
   if (operation === "create-upload") {
     if (user.role !== "student") throw new HttpError(403, "Solo los alumnos pueden entregar actividades.");
@@ -318,6 +353,26 @@ async function handleOperation(request: Request, body: Record<string, unknown>) 
     if (user.role !== "admin" && user.role !== "teacher") throw new HttpError(403, "Solo el profesor puede eliminar material de apoyo.");
     const courseId = requireDocumentId(body.courseId, "El curso");
     await removeObject(assertMaterialPath(body.path, courseId));
+    return { deleted: true };
+  }
+
+  if (operation === "create-certificate-upload") {
+    if (user.role !== "admin") throw new HttpError(403, "Solo el administrador puede emitir certificados.");
+    const rutKey = requireRutKey(body.rutKey);
+    const { safeName, contentType } = validateFile(body.fileName, body.fileType, body.fileSize);
+    const path = `${CERTIFICATE_ROOT}/${rutKey}/${crypto.randomUUID()}-${safeName}`;
+    const { data, error } = await storageAdmin.storage.from(BUCKET).createSignedUploadUrl(path, { upsert: false });
+    if (error || !data?.token) {
+      console.error("Supabase Storage could not create a signed upload URL for a certificate.", error);
+      throw new HttpError(502, "No se pudo preparar una carga segura. Inténtalo de nuevo.");
+    }
+    return { path, token: data.token, contentType, expiresIn: 7200 };
+  }
+
+  if (operation === "delete-certificate") {
+    if (user.role !== "admin") throw new HttpError(403, "Solo el administrador puede eliminar certificados.");
+    const rutKey = requireRutKey(body.rutKey);
+    await removeObject(assertCertificatePath(body.path, rutKey));
     return { deleted: true };
   }
 

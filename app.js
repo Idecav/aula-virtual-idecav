@@ -43,7 +43,8 @@ const publicPages = [
   { id: "about", file: "quienes-somos.html", label: "Quiénes somos" },
   { id: "academics", file: "estructura-academica.html", label: "Estructura académica" },
   { id: "graduates", file: "graduados.html", label: "Graduados" },
-  { id: "information", file: "informacion-interes.html", label: "Información de interés" }
+  { id: "information", file: "informacion-interes.html", label: "Información de interés" },
+  { id: "validation", file: "validacion-documentos.html", label: "Validación de Documentos" }
 ];
 let graduateCarouselIndex = 0;
 let graduateCarouselTimer = null;
@@ -54,6 +55,35 @@ const courseCollection = (id, name) => collection(db, "courses", id, name);
 const isAdmin = () => state.profile?.role === "admin";
 const isStaff = () => ["admin", "teacher"].includes(state.profile?.role);
 const roleLabel = role => ({ admin: "Administrador", teacher: "Profesor", student: "Alumno" })[role] || "Rol no reconocido";
+function normalizeRut(value) {
+  const clean = String(value || "").replace(/[^0-9kK]/g, "").toUpperCase();
+  if (clean.length < 8 || clean.length > 9 || !/^\d+$/.test(clean.slice(0, -1))) return null;
+  let sum = 0, factor = 2;
+  for (let i = clean.length - 2; i >= 0; i--) {
+    sum += Number(clean[i]) * factor;
+    factor = factor === 7 ? 2 : factor + 1;
+  }
+  const rest = 11 - (sum % 11);
+  const expected = rest === 11 ? "0" : rest === 10 ? "K" : String(rest);
+  return clean.slice(-1) === expected ? clean : null;
+}
+const formatRut = key => `${key.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, ".")}-${key.slice(-1)}`;
+const certificateDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "")
+  ? new Date(`${value}T12:00:00`).toLocaleDateString("es-CL", { day: "numeric", month: "long", year: "numeric" })
+  : "";
+async function publicCertificateUrl(rutKey, itemId) {
+  const response = await fetch(assignmentFilesEndpoint, {
+    method: "POST",
+    headers: { apikey: supabaseConfig.publishableKey, "Content-Type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify({ operation: "download-certificate", rutKey, itemId })
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || typeof result.url !== "string") throw new Error(typeof result.error === "string" ? result.error : "No se pudo preparar la descarga.");
+  const url = new URL(result.url, `${supabaseConfig.url}/`);
+  if (url.origin !== new URL(supabaseConfig.url).origin || url.protocol !== "https:") throw new Error("El servicio devolvió una dirección de descarga no válida.");
+  return url.href;
+}
 function suspensionOf(profile) {
   const until = profile?.suspendedUntil?.toMillis ? profile.suspendedUntil.toMillis() : null;
   return { active: profile?.disabled === true && (until === null || until > Date.now()), until };
@@ -491,7 +521,7 @@ async function profileFor(user, initialProfile = {}) {
 }
 const VIEW_PAGES = {
   student: ["dashboard", "catalog", "my-courses", "announcements", "settings", "directory", "payment", "me-profile", "me-courses", "me-grades", "me-progress", "course"],
-  staff: ["dashboard", "catalog", "announcements", "settings", "directory", "teacher-profile", "review-tasks", "create-task", "assignment-management", "averages", "members", "admin", "payment-info", "course", "manage"]
+  staff: ["dashboard", "catalog", "announcements", "settings", "directory", "teacher-profile", "review-tasks", "create-task", "assignment-management", "averages", "members", "admin", "payment-info", "certificates", "course", "manage"]
 };
 const viewKey = uid => `idecav-view-${uid}`;
 function saveView() {
@@ -698,6 +728,20 @@ function renderPublicPageContent(page) {
       </div>
     </section>`;
   }
+  if (page === "validation") {
+    return `<section class="public-section public-validation">
+      <div class="public-section-kicker">05 <span>VALIDACIÓN DE DOCUMENTOS</span></div>
+      <div class="public-section-heading">
+        <div><h1>Valida y descarga<br><em>tu certificado o diploma.</em></h1></div>
+        <p>Ingresa el RUT (C.I.) del alumno para comprobar que sus documentos fueron emitidos por Idecav y descargarlos.</p>
+      </div>
+      <form class="cert-form" data-form="certificate-lookup" novalidate>
+        <label for="cert-rut">RUT del alumno</label>
+        <div class="cert-form-row"><input id="cert-rut" name="rut" inputmode="text" autocomplete="off" placeholder="12.345.678-5" maxlength="14" required><button class="btn">Validar</button></div>
+      </form>
+      <div id="cert-results" class="cert-results" aria-live="polite"></div>
+    </section>`;
+  }
   if (page === "information") {
     return `<section class="public-section public-interest">
       <div class="public-section-kicker">04 <span>INFORMACIÓN PARA ESTUDIANTES</span></div>
@@ -828,7 +872,7 @@ function shell(content) {
       <button type="button" data-action="navigate" data-page="assignment-management">Fijar Entrega</button>
       <button type="button" data-action="navigate" data-page="averages">Gestionar Promedios</button>
       <button type="button" data-action="navigate" data-page="members">Gestión de Alumnos</button>
-      ${isAdmin() ? `<button type="button" data-action="navigate" data-page="payment-info">Gestión de Pagos ${paymentBadge()}</button>` : ""}
+      ${isAdmin() ? `<button type="button" data-action="navigate" data-page="payment-info">Gestión de Pagos ${paymentBadge()}</button><button type="button" data-action="navigate" data-page="certificates">Certificados y Diplomas</button>` : ""}
     </div></details>` : `<details class="admin-menu student-menu"><summary>Mi espacio</summary><div class="admin-menu-list">
       <button type="button" data-action="navigate" data-page="me-profile">👤 Mi Perfil</button>
       <button type="button" data-action="navigate" data-page="me-courses">📚 Mis Cursos</button>
@@ -1443,6 +1487,27 @@ async function settingsPage() {
       </section>
     </div>`;
 }
+async function certificatesPage() {
+  if (!isAdmin()) throw new Error("Solo los administradores pueden gestionar certificados.");
+  const people = docs(await getDocs(collection(db, "certificates"))).sort((a, b) => (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" }));
+  const lists = await Promise.all(people.map(async person => docs(await getDocs(collection(db, "certificates", person.id, "items"))).sort((a, b) => (b.issuedAt || "").localeCompare(a.issuedAt || ""))));
+  const rows = people.flatMap((person, index) => lists[index].map(item => `<tr><td>${esc(person.rut || formatRut(person.id))}</td><td>${esc(person.name)}</td><td><span class="badge ${item.type === "Diploma" ? "green" : "orange"}">${esc(item.type)}</span></td><td>${esc(item.title)}</td><td>${esc(certificateDate(item.issuedAt))}</td><td><div class="row-actions"><button type="button" class="btn secondary small" data-action="download-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Descargar</button><button type="button" class="btn danger small" data-action="delete-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Eliminar</button></div></td></tr>`));
+  return `${pageHead("Certificados y diplomas", "Emite documentos que cualquier persona puede validar y descargar en la página pública “Validación de Documentos” con el RUT del alumno.")}
+    <div class="stack">
+      <section class="panel"><h2>Emitir documento</h2>
+        <form class="form-grid" data-form="certificate">
+          ${field("RUT del alumno (C.I.)", "rut", "", { required: true, maxlength: 14 })}
+          ${field("Nombre completo del alumno", "name", "", { required: true, maxlength: 100 })}
+          <div class="field"><label for="certificate-type">Tipo de documento</label><select id="certificate-type" name="type"><option>Certificado</option><option>Diploma</option></select></div>
+          ${field("Curso o descripción", "title", "", { required: true, maxlength: 150 })}
+          ${field("Fecha de emisión", "issuedAt", new Date().toISOString().slice(0, 10), { type: "date", required: true })}
+          <label class="field"><span>Archivo (PDF o imagen)</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required><small>Máximo 20 MB.</small></label>
+          <div><button class="btn">Emitir y publicar</button></div>
+        </form></section>
+      <section class="panel table-wrap"><h2>Documentos emitidos</h2>
+        ${rows.length ? `<table><thead><tr><th>RUT</th><th>Alumno</th><th>Tipo</th><th>Curso</th><th>Emisión</th><th>Acciones</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : empty("Sin documentos", "Los certificados y diplomas que emitas aparecerán aquí.")}</section>
+    </div>`;
+}
 async function paymentInfoPage() {
   if (!isAdmin()) throw new Error("Solo los administradores pueden acceder a esta sección.");
   const [usersSnap, requestsSnap, courses] = await Promise.all([
@@ -1672,6 +1737,7 @@ async function render() {
       case "members": content = await membersPage(); break;
       case "account-editor": content = await accountEditorPage(); break;
       case "payment-info": content = await paymentInfoPage(); break;
+      case "certificates": content = await certificatesPage(); break;
       case "manage-payments": content = await managePayments(); break;
       case "manage": content = await manageCourse(); break;
       case "review": content = await reviewTask(); break;
@@ -1800,6 +1866,22 @@ async function render() {
         } finally {
           button.disabled = false;
         }
+        return;
+      } else if (action === "download-certificate") {
+        window.location.assign(await publicCertificateUrl(button.dataset.rut, id));
+        return;
+      } else if (action === "delete-certificate") {
+        if (!isAdmin()) throw new Error("Solo los administradores pueden eliminar certificados.");
+        const rutKey = button.dataset.rut;
+        if (!confirm("¿Eliminar este documento? Dejará de poder validarse y descargarse.")) return;
+        const itemRef = doc(db, "certificates", rutKey, "items", id);
+        const item = await getDoc(itemRef);
+        if (item.exists() && item.data().storagePath) await requestAssignmentFile({ operation: "delete-certificate", rutKey, path: item.data().storagePath });
+        await deleteDoc(itemRef);
+        const remaining = await getDocs(collection(db, "certificates", rutKey, "items"));
+        if (remaining.empty) await deleteDoc(doc(db, "certificates", rutKey));
+        notify("Documento eliminado.");
+        await render();
         return;
       } else if (action === "download-material") {
         const result = await requestAssignmentFile({ operation: "download-material", courseId: state.course, resourceId: id });
@@ -2617,6 +2699,54 @@ async function render() {
         case "editor":
           await saveEditor(form, data);
           break;
+        case "certificate-lookup": {
+          const box = root.querySelector("#cert-results");
+          const key = normalizeRut(data.get("rut"));
+          if (!key) {
+            box.innerHTML = `<p class="cert-message">El RUT ingresado no es válido. Revisa el número y el dígito verificador.</p>`;
+            break;
+          }
+          box.innerHTML = `<p class="cert-message">Buscando documentos…</p>`;
+          const person = await getDoc(doc(db, "certificates", key));
+          const items = person.exists() ? docs(await getDocs(collection(db, "certificates", key, "items"))).sort((a, b) => (b.issuedAt || "").localeCompare(a.issuedAt || "")) : [];
+          box.innerHTML = items.length
+            ? items.map(item => `<article class="cert-card"><span class="cert-valid">✔ Documento válido</span><h3>${esc(item.type)} · ${esc(item.title)}</h3><p>${esc(person.data().name)} · RUT ${esc(formatRut(key))}</p><small>Emitido el ${esc(certificateDate(item.issuedAt))}</small><button type="button" class="btn small" data-action="download-certificate" data-rut="${esc(key)}" data-id="${esc(item.id)}">Descargar ${esc(item.type.toLowerCase())}</button></article>`).join("")
+            : `<p class="cert-message">No se encontraron documentos emitidos para el RUT ${esc(formatRut(key))}. Si crees que es un error, contacta a Idecav.</p>`;
+          break;
+        }
+        case "certificate": {
+          if (!isAdmin()) throw new Error("Solo los administradores pueden emitir certificados.");
+          const rutKey = normalizeRut(data.get("rut"));
+          if (!rutKey) throw new Error("El RUT no es válido. Revisa el número y el dígito verificador.");
+          const name = data.get("name").trim();
+          const title = data.get("title").trim();
+          const type = data.get("type");
+          const issuedAt = data.get("issuedAt");
+          const file = data.get("file");
+          if (!name || !title) throw new Error("Completa el nombre y el curso.");
+          if (!["Certificado", "Diploma"].includes(type)) throw new Error("Tipo de documento no válido.");
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(issuedAt)) throw new Error("Indica una fecha de emisión válida.");
+          if (!file?.name || !file.size) throw new Error("Selecciona el archivo del documento.");
+          if (file.size > 20 * 1024 * 1024) throw new Error("El archivo debe pesar como máximo 20 MB.");
+          let path = null;
+          try {
+            const upload = await requestAssignmentFile({ operation: "create-certificate-upload", rutKey, fileName: file.name, fileType: file.type, fileSize: file.size });
+            const { error } = await supabaseClient.storage.from("entregas-alumnos").uploadToSignedUrl(upload.path, upload.token, file, { contentType: upload.contentType });
+            if (error) throw error;
+            path = upload.path;
+            await setDoc(doc(db, "certificates", rutKey), { rut: formatRut(rutKey), name, updatedAt: serverTimestamp() }, { merge: true });
+            await addDoc(collection(db, "certificates", rutKey, "items"), {
+              type, title, issuedAt, fileName: file.name, fileSize: file.size,
+              storageProvider: "supabase", storagePath: path, createdAt: serverTimestamp()
+            });
+          } catch (error) {
+            if (path) await requestAssignmentFile({ operation: "delete-certificate", rutKey, path }).catch(console.error);
+            throw error;
+          }
+          notify("Documento emitido. Ya se puede validar con el RUT del alumno.");
+          await render();
+          break;
+        }
         default:
           throw new Error("Formulario no reconocido.");
       }
