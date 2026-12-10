@@ -290,3 +290,5 @@
 
 .bb-root *,.vd-card,.vd-card *{font-family:Arial,Helvetica,sans-serif}
 .student-menu summary{color:#3158d4}.progress-figure{font-family:Manrope,sans-serif;font-size:1.6rem;color:#3158d4}
+
+.whatsapp-link{display:inline-flex;vertical-align:middle;margin-left:6px;color:#25d366;border-radius:50%}.whatsapp-link:hover{color:#128c7e}
