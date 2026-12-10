@@ -44,7 +44,7 @@ const publicPages = [
   { id: "academics", file: "estructura-academica.html", label: "Estructura académica" },
   { id: "graduates", file: "graduados.html", label: "Graduados" },
   { id: "information", file: "informacion-interes.html", label: "Información de interés" },
-  { id: "validation", file: "validacion-documentos.html", label: "Validación de Documentos" }
+  { id: "validation", file: "validacion-documentos.html", label: "Validación de Documentos", parent: "information" }
 ];
 let graduateCarouselIndex = 0;
 let graduateCarouselTimer = null;
@@ -754,6 +754,10 @@ function renderPublicPageContent(page) {
         <article><span>02 / INSCRIPCIÓN</span><h3>Fechas y valores</h3><p>Próximamente publicaremos las fechas de inscripción y los valores de los cursos bíblicos y teológicos.</p></article>
         <article><span>03 / ACCESO AL AULA</span><h3>Continúa tus estudios</h3><p>Ingresa al aula virtual para acceder a tus cursos, lecturas y materiales de formación bíblica.</p><button class="link-button" data-action="public-login">Acceder</button></article>
       </div>
+      <div class="public-validation-banner">
+        <div><h3>Validación de Documentos</h3><p>¿Necesitas comprobar o descargar un certificado o diploma emitido por Idecav? Búscalo con el RUT del alumno.</p></div>
+        <a class="btn" href="./validacion-documentos.html">Validación de Documentos</a>
+      </div>
     </section>`;
   }
   return `<section class="public-hero">
@@ -803,7 +807,12 @@ function renderPublicHome() {
      <button class="public-nav-backdrop" type="button" data-action="public-menu-close" aria-label="Cerrar menú de navegación" tabindex="-1"></button>
      <nav class="public-nav" id="public-nav" aria-label="Navegación principal">
        <div class="public-nav-heading"><span>MENÚ</span><button class="public-nav-close" type="button" data-action="public-menu-close" aria-label="Cerrar menú de navegación">×</button></div>
-       ${publicPages.map(item => `<a href="./${item.file}"${item.id === pageId ? ' aria-current="page"' : ""}>${item.label}</a>`).join("")}
+       ${publicPages.filter(item => !item.parent).map(item => {
+         const children = publicPages.filter(child => child.parent === item.id);
+         const current = item.id === pageId || children.some(child => child.id === pageId);
+         const link = `<a href="./${item.file}"${current ? ' aria-current="page"' : ""}>${item.label}</a>`;
+         return children.length ? `<div class="public-nav-group">${link}<div class="public-subnav">${children.map(child => `<a href="./${child.file}"${child.id === pageId ? ' aria-current="page"' : ""}>${child.label}</a>`).join("")}</div></div>` : link;
+       }).join("")}
        <button class="public-text-link public-login" data-action="public-login">Acceder</button>
      </nav>
    </header>
