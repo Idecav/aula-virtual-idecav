@@ -1,11 +1,14 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isSuspended(d) {
+      return 'disabled' in d && d.disabled == true &&
+        !('suspendedUntil' in d && d.suspendedUntil is timestamp && request.time > d.suspendedUntil);
+    }
     function signedIn() {
       return request.auth != null &&
         (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
-         ((!('disabled' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.disabled != true) &&
+         (!isSuspended(get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
           (!('authValidAfter' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
            request.auth.token.auth_time >= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.authValidAfter)));
     }

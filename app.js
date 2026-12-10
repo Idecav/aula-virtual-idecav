@@ -5,7 +5,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, getCountFromServer, addDoc, setDoc, updateDoc,
-  query, where, onSnapshot, serverTimestamp, deleteDoc, deleteField, runTransaction, writeBatch
+  query, where, onSnapshot, serverTimestamp, Timestamp, deleteDoc, deleteField, runTransaction, writeBatch
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import {
   getStorage, ref as storageRef, deleteObject, uploadBytes, getDownloadURL
@@ -54,6 +54,15 @@ const courseCollection = (id, name) => collection(db, "courses", id, name);
 const isAdmin = () => state.profile?.role === "admin";
 const isStaff = () => ["admin", "teacher"].includes(state.profile?.role);
 const roleLabel = role => ({ admin: "Administrador", teacher: "Profesor", student: "Alumno" })[role] || "Rol no reconocido";
+function suspensionOf(profile) {
+  const until = profile?.suspendedUntil?.toMillis ? profile.suspendedUntil.toMillis() : null;
+  return { active: profile?.disabled === true && (until === null || until > Date.now()), until };
+}
+function countdownText(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  return `${d ? `${d} d ` : ""}${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
 const shortDate = value => value?.toDate ? value.toDate().toLocaleDateString("es-ES") : "Sin fecha";
 const localDateKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const calendarMonthKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -503,6 +512,7 @@ function restoreView(uid) {
 const IDLE_LIMIT_MS = 30 * 60 * 1000;
 const ACTIVITY_KEY = "idecav-last-activity";
 let idleTimer = null;
+let suspensionTimer = null;
 let lastActivityWrite = 0;
 const lastActivity = () => Number(localStorage.getItem(ACTIVITY_KEY)) || 0;
 function markActivity() {
@@ -540,9 +550,21 @@ async function enter(user, initialProfile = {}) {
   state.authMode = "login";
   state.user = user;
   state.profile = await profileFor(user, initialProfile);
-  if (state.profile.disabled === true) {
+  const suspension = suspensionOf(state.profile);
+  if (suspension.active) {
     removeBible();
-    root.innerHTML = `<div class="loading"><p><strong>Tu acceso está suspendido.</strong><br>Contacta al administrador del aula para volver a ingresar.</p><button class="btn secondary" data-action="logout">Cerrar sesión</button></div>`;
+    clearInterval(idleTimer);
+    idleTimer = null;
+    root.innerHTML = `<div class="loading"><p><strong>Tu acceso está suspendido.</strong><br>${suspension.until ? `Tiempo restante de suspensión:</p><p class="suspension-countdown" id="suspension-countdown" aria-live="off">${countdownText(suspension.until - Date.now())}</p><p>` : "Contacta al administrador del aula para volver a ingresar."}</p><button class="btn secondary" data-action="logout">Cerrar sesión</button></div>`;
+    if (suspension.until) {
+      clearInterval(suspensionTimer);
+      suspensionTimer = setInterval(() => {
+        const left = suspension.until - Date.now();
+        const el = document.getElementById("suspension-countdown");
+        if (left <= 0 || !el) { clearInterval(suspensionTimer); if (left <= 0) location.reload(); return; }
+        el.textContent = countdownText(left);
+      }, 1000);
+    }
     return;
   }
   state.page = isStaff() ? "admin" : "dashboard";
@@ -566,6 +588,7 @@ onAuthStateChanged(auth, async user => {
     if (user) await enter(user);
     else {
       staleAtLoad = false;
+      clearInterval(suspensionTimer);
       clearInterval(idleTimer);
       idleTimer = null;
       if (state.user) { try { sessionStorage.removeItem(viewKey(state.user.uid)); } catch { /* sin almacenamiento */ } }
@@ -1231,7 +1254,7 @@ async function syncDirectoryProfiles() {
   try {
     if (isStaff()) {
       const users = docs(await getDocs(query(collection(db, "users"), where("role", "==", "student"))));
-      await Promise.all(users.filter(user => !user.disabled).map(user => setDoc(doc(db, "directory", user.id), entry(user))));
+      await Promise.all(users.filter(user => !suspensionOf(user).active).map(user => setDoc(doc(db, "directory", user.id), entry(user))));
     } else if (state.profile?.role === "student") {
       await setDoc(doc(db, "directory", state.user.uid), entry(state.profile));
     }
@@ -1373,12 +1396,11 @@ async function membersPage() {
   const requests = requestsSnap ? docs(requestsSnap) : [];
   return `${pageHead("Gestión de alumnos", "Consulta los miembros y administra sus perfiles.")}
 ${(() => {
-    const head = `<thead><tr><th>Miembro</th><th>Correo</th><th>Contacto</th><th>Rol / estado</th>${isAdmin() ? "<th>Pago</th>" : ""}<th>Acciones</th></tr></thead>`;
+    const head = `<thead><tr><th>Miembro</th><th>Correo</th><th>Contacto</th><th>Acciones</th></tr></thead>`;
     const row = u => {
-      const payments = requests.filter(r => r.userId === u.id);
-      const paid = payments.some(r => r.status === "paid");
-      const pending = payments.filter(r => r.status === "pending").length;
-      return `<tr><td><div class="user-cell">${avatar(u.name, u.photoUrl, "small-avatar")}<strong>${esc(u.name)}</strong></div></td><td>${esc(u.email)}</td><td>${esc(u.phone || "Sin teléfono")}${isAdmin() ? whatsappLink(u.phone, u.name) : ""}<br>${esc(u.address || "Sin dirección")}</td><td><span class="badge ${u.disabled ? "orange" : "green"}">${esc(roleLabel(u.role))}${u.disabled ? " · Suspendido" : ""}</span></td>${isAdmin() ? `<td>${u.role === "student" ? `<span class="badge ${paid ? "green" : "orange"}">${paid ? "Pago confirmado" : "Sin pago confirmado"}</span>${pending ? `<br><small>${pending} pendiente(s)</small>` : ""}` : ""}</td>` : ""}<td><div class="row-actions">${isAdmin() && u.role === "student" ? `<button class="btn secondary small" data-action="manage-payments" data-return="members" data-id="${esc(u.id)}">Pagos y acceso</button>` : ""}${u.id === state.user.uid ? "Tu cuenta" : `<button class="btn ghost small" data-action="edit-member" data-id="${esc(u.id)}">Editar perfil</button>${isAdmin() ? `<button class="btn secondary small" data-action="edit-account" data-id="${esc(u.id)}">Editar acceso</button>` : ""}`}</div></td></tr>`;
+      const suspended = suspensionOf(u).active;
+      const menu = u.id === state.user.uid ? "Tu cuenta" : `<details class="admin-menu member-menu"><summary>Acciones</summary><div class="admin-menu-list">${isAdmin() && u.role === "student" ? `<button type="button" data-action="manage-payments" data-return="members" data-id="${esc(u.id)}">Pago y Acceso</button>` : ""}<button type="button" data-action="edit-member" data-id="${esc(u.id)}">Editar Perfil</button>${isAdmin() ? `<button type="button" data-action="edit-account" data-id="${esc(u.id)}">Editar Acceso</button>` : ""}</div></details>`;
+      return `<tr><td><div class="user-cell">${avatar(u.name, u.photoUrl, "small-avatar")}<strong>${esc(u.name)}</strong><span class="badge ${suspended ? "orange" : "green"}">${esc(roleLabel(u.role))}${suspended ? " · Suspendido" : ""}</span></div></td><td>${esc(u.email)}</td><td>${esc(u.phone || "Sin teléfono")}${isAdmin() ? whatsappLink(u.phone, u.name) : ""}<br>${esc(u.address || "Sin dirección")}</td><td>${menu}</td></tr>`;
     };
     const staff = users.filter(u => u.role !== "student");
     const students = users.filter(u => u.role === "student");
@@ -1468,6 +1490,7 @@ async function managePayments() {
   const entries = docs(requests).sort(paymentNewestFirst);
   const profile = user.exists() ? user.data() : null;
   return `${back("back-payments")} ${pageHead(`Pagos y acceso: ${profile?.name || "Usuario sin perfil"}`, profile?.email || state.paymentUser)}
+    ${profile?.role === "student" ? `<p><span class="badge ${entries.some(r => r.status === "paid") ? "green" : "orange"}">${entries.some(r => r.status === "paid") ? "Pago confirmado" : "Sin pago confirmado"}</span>${entries.some(r => r.status === "pending") ? ` <small>${entries.filter(r => r.status === "pending").length} pendiente(s)</small>` : ""}</p>` : ""}
     <div class="panel"><p>Antes de confirmar, comprueba en Mercado Pago que la operación esté aprobada, sea de $15.000 CLP y corresponda a este alumno y a la modalidad indicada. Una captura de pantalla no confirma el pago.</p>
       ${profile ? "" : `<p class="error">El perfil de este usuario ya no existe; no es posible confirmar pagos ni habilitar acceso.</p>`}
       <div class="rows">${entries.length ? entries.map(request => `<div class="row"><div class="payment-operation"><div class="payment-person">${avatar(profile?.name, profile?.photoUrl)}<dl class="payment-details"><div><dt>Nombre</dt><dd><strong>${esc(profile?.name || "Usuario sin perfil")}</strong></dd></div><div><dt>Correo</dt><dd>${esc(profile?.email || "Correo no disponible")}</dd></div></dl></div>${paymentSummary(request, courses)}</div>
@@ -1590,7 +1613,8 @@ async function accountEditorPage() {
   if (!isAdmin() || !state.accountUser || state.accountUser === state.user.uid) throw new Error("No se puede gestionar esta cuenta.");
   const snap = await getDoc(doc(db, "users", state.accountUser));
   if (!snap.exists()) throw new Error("No se encontró el perfil de esta cuenta.");
-  const account = { email: snap.data().email || "", role: snap.data().role, disabled: snap.data().disabled === true, name: snap.data().name || "" };
+  const suspension = suspensionOf(snap.data());
+  const account = { email: snap.data().email || "", role: snap.data().role, suspended: suspension.active, until: suspension.until, name: snap.data().name || "" };
   if (!["student", "teacher", "admin"].includes(account.role)) throw new Error("El perfil tiene un rol no válido.");
   return `${back("back-members")} ${pageHead("Editar acceso", `Rol y estado de acceso de ${account.name || "este usuario"}.`)}
     <div class="panel"><form class="form-grid" data-form="account">
@@ -1598,7 +1622,11 @@ async function accountEditorPage() {
       <div class="field"><label for="account-role">Rol</label><select id="account-role" name="role">
         ${["student", "teacher", "admin"].map(role => `<option value="${role}" ${role === account.role ? "selected" : ""}>${esc(roleLabel(role))}</option>`).join("")}
       </select></div>
-      <label class="check"><input type="checkbox" name="disabled" ${account.disabled ? "checked" : ""}> Suspender acceso</label>
+      <label class="check"><input type="checkbox" name="disabled" ${account.suspended ? "checked" : ""}> Suspender acceso</label>
+      <div class="field"><label for="account-duration">Duración de la suspensión</label><select id="account-duration" name="duration">
+        ${account.suspended ? `<option value="keep" selected>Mantener la actual (${account.until ? `restan ${esc(countdownText(account.until - Date.now()))}` : "indefinida"})</option>` : ""}
+        ${[["1h", "1 hora"], ["1d", "1 día"], ["3d", "3 días"], ["7d", "7 días"], ["15d", "15 días"], ["30d", "30 días"], ["indef", "Indefinida (hasta reactivar manualmente)"]].map(([v, l]) => `<option value="${v}" ${!account.suspended && v === "7d" ? "selected" : ""}>${l}</option>`).join("")}
+      </select></div>
       <p class="muted">El profesor gestiona cursos, tareas, promedios y perfiles de alumnos, pero no pagos ni roles. Al suspender el acceso, la persona deja de ver y modificar datos del aula.</p>
       <div><button class="btn">Guardar acceso</button></div>
     </form></div>`;
@@ -2501,7 +2529,15 @@ async function render() {
           if (!confirm("¿Guardar el rol y el estado de acceso de este usuario?")) break;
           const role = data.get("role");
           if (!["student", "teacher", "admin"].includes(role)) throw new Error("Rol no válido.");
-          await updateDoc(doc(db, "users", state.accountUser), { role, disabled: data.has("disabled") });
+          const suspend = data.has("disabled");
+          const duration = data.get("duration");
+          const spans = { "1h": 3600e3, "1d": 864e5, "3d": 3 * 864e5, "7d": 7 * 864e5, "15d": 15 * 864e5, "30d": 30 * 864e5 };
+          const changes = { role, disabled: suspend };
+          if (!suspend) changes.suspendedUntil = deleteField();
+          else if (duration === "indef") changes.suspendedUntil = deleteField();
+          else if (spans[duration]) changes.suspendedUntil = Timestamp.fromMillis(Date.now() + spans[duration]);
+          else if (duration !== "keep") throw new Error("Duración no válida.");
+          await updateDoc(doc(db, "users", state.accountUser), changes);
           notify("Acceso actualizado.");
           state.page = "members";
           await render();

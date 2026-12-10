@@ -293,3 +293,4 @@
 
 .whatsapp-link{display:inline-flex;vertical-align:middle;margin-left:6px;color:#25d366;border-radius:50%}.whatsapp-link:hover{color:#128c7e}
 .member-group-title{margin:1.5rem 0 .6rem;font-size:1.1rem}
+.member-menu{display:inline-block}.member-menu .admin-menu-list{right:0;left:auto}.user-cell .badge{margin-left:.4rem}.suspension-countdown{font-size:2rem;font-weight:700;font-variant-numeric:tabular-nums;margin:.2rem 0}
