@@ -351,3 +351,5 @@
 .public-graduates-title h1{margin:0;color:#3158d4;font-size:clamp(2.2rem,4.5vw,3.2rem);line-height:1.05;letter-spacing:-.05em}
 
 .public-graduate-kicker{margin-bottom:18px;color:#fff;font-size:clamp(1.3rem,3vw,2rem);letter-spacing:.08em;line-height:1.2}
+
+@media(max-width:760px){.public-app-download{grid-template-columns:58px minmax(0,1fr)}.public-app-download-action{grid-column:1/-1;justify-items:stretch;width:100%}.public-app-download-action .btn{width:100%;justify-content:center;box-sizing:border-box;padding:10px 12px;gap:10px}.public-app-download-action small{text-align:center}}
