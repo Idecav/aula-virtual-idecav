@@ -35,7 +35,7 @@ service cloud.firestore {
     }
     match /users/{uid} {
       allow read: if isAdmin() || (isStaff() && resource.data.role == 'student') ||
-        (signedIn() && request.auth.uid == uid);
+        (request.auth != null && request.auth.uid == uid);
       allow create: if signedIn() && request.auth.uid == uid &&
         request.resource.data.keys().hasOnly(['name', 'email', 'role', 'address', 'phone', 'createdAt']) &&
         request.resource.data.name is string &&

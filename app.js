@@ -485,6 +485,11 @@ async function enter(user, initialProfile = {}) {
   state.authMode = "login";
   state.user = user;
   state.profile = await profileFor(user, initialProfile);
+  if (state.profile.disabled === true) {
+    removeBible();
+    root.innerHTML = `<div class="loading"><p><strong>Tu acceso está suspendido.</strong><br>Contacta al administrador del aula para volver a ingresar.</p><button class="btn secondary" data-action="logout">Cerrar sesión</button></div>`;
+    return;
+  }
   state.page = isStaff() ? "admin" : "dashboard";
   state.course = null;
   state.profileEditing = false;
