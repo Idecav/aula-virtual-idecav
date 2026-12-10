@@ -1372,12 +1372,19 @@ async function membersPage() {
     .sort((a, b) => (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" }));
   const requests = requestsSnap ? docs(requestsSnap) : [];
   return `${pageHead("Gestión de alumnos", "Consulta los miembros y administra sus perfiles.")}
-    <div class="panel table-wrap member-table"><table><thead><tr><th>Miembro</th><th>Correo</th><th>Contacto</th><th>Rol / estado</th>${isAdmin() ? "<th>Pago</th>" : ""}<th>Acciones</th></tr></thead><tbody>${users.map(u => {
+${(() => {
+    const head = `<thead><tr><th>Miembro</th><th>Correo</th><th>Contacto</th><th>Rol / estado</th>${isAdmin() ? "<th>Pago</th>" : ""}<th>Acciones</th></tr></thead>`;
+    const row = u => {
       const payments = requests.filter(r => r.userId === u.id);
       const paid = payments.some(r => r.status === "paid");
       const pending = payments.filter(r => r.status === "pending").length;
       return `<tr><td><div class="user-cell">${avatar(u.name, u.photoUrl, "small-avatar")}<strong>${esc(u.name)}</strong></div></td><td>${esc(u.email)}</td><td>${esc(u.phone || "Sin teléfono")}${isAdmin() ? whatsappLink(u.phone, u.name) : ""}<br>${esc(u.address || "Sin dirección")}</td><td><span class="badge ${u.disabled ? "orange" : "green"}">${esc(roleLabel(u.role))}${u.disabled ? " · Suspendido" : ""}</span></td>${isAdmin() ? `<td>${u.role === "student" ? `<span class="badge ${paid ? "green" : "orange"}">${paid ? "Pago confirmado" : "Sin pago confirmado"}</span>${pending ? `<br><small>${pending} pendiente(s)</small>` : ""}` : ""}</td>` : ""}<td><div class="row-actions">${isAdmin() && u.role === "student" ? `<button class="btn secondary small" data-action="manage-payments" data-return="members" data-id="${esc(u.id)}">Pagos y acceso</button>` : ""}${u.id === state.user.uid ? "Tu cuenta" : `<button class="btn ghost small" data-action="edit-member" data-id="${esc(u.id)}">Editar perfil</button>${isAdmin() ? `<button class="btn secondary small" data-action="edit-account" data-id="${esc(u.id)}">Editar acceso</button>` : ""}`}</div></td></tr>`;
-    }).join("")}</tbody></table></div><p class="muted">Un alumno con acceso anterior puede no tener un pago registrado. Las cuentas nuevas se crean mediante el registro.</p>`;
+    };
+    const staff = users.filter(u => u.role !== "student");
+    const students = users.filter(u => u.role === "student");
+    return (staff.length ? `<h2 class="member-group-title">Profesores y administradores</h2><div class="panel table-wrap member-table"><table>${head}<tbody>${staff.map(row).join("")}</tbody></table></div>` : "")
+      + `<h2 class="member-group-title">Alumnos</h2><div class="panel table-wrap member-table"><table>${head}<tbody>${students.map(row).join("")}</tbody></table></div>`;
+  })()}<p class="muted">Un alumno con acceso anterior puede no tener un pago registrado. Las cuentas nuevas se crean mediante el registro.</p>`;
 }
 async function settingsPage() {
   if (isAdmin()) {
