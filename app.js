@@ -1491,7 +1491,13 @@ async function certificatesPage() {
   if (!isAdmin()) throw new Error("Solo los administradores pueden gestionar certificados.");
   const people = docs(await getDocs(collection(db, "certificates"))).sort((a, b) => (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" }));
   const lists = await Promise.all(people.map(async person => docs(await getDocs(collection(db, "certificates", person.id, "items"))).sort((a, b) => (b.issuedAt || "").localeCompare(a.issuedAt || ""))));
-  const rows = people.flatMap((person, index) => lists[index].map(item => `<tr><td>${esc(person.rut || formatRut(person.id))}</td><td>${esc(person.name)}</td><td><span class="badge ${item.type === "Diploma" ? "green" : "orange"}">${esc(item.type)}</span></td><td>${esc(item.title)}</td><td>${esc(certificateDate(item.issuedAt))}</td><td><div class="row-actions"><button type="button" class="btn secondary small" data-action="download-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Descargar</button><button type="button" class="btn danger small" data-action="delete-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Eliminar</button></div></td></tr>`));
+  const groups = new Map();
+  people.forEach((person, index) => lists[index].forEach(item => {
+    const key = (item.title || "Sin curso").trim();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(`<tr><td>${esc(person.rut || formatRut(person.id))}</td><td>${esc(person.name)}</td><td><span class="badge ${item.type === "Diploma" ? "green" : "orange"}">${esc(item.type)}</span></td><td>${esc(certificateDate(item.issuedAt))}</td><td><div class="row-actions"><button type="button" class="btn secondary small" data-action="download-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Descargar</button><button type="button" class="btn danger small" data-action="delete-certificate" data-rut="${esc(person.id)}" data-id="${esc(item.id)}">Eliminar</button></div></td></tr>`);
+  }));
+  const rows = [...groups].sort((x, y) => x[0].localeCompare(y[0], "es", { sensitivity: "base" })).map(([course, list]) => `<details class="cert-group"><summary>${esc(course)} <span class="muted">(${list.length})</span></summary><div class="table-wrap"><table><thead><tr><th>RUT</th><th>Alumno</th><th>Tipo</th><th>Emisión</th><th>Acciones</th></tr></thead><tbody>${list.join("")}</tbody></table></div></details>`);
   return `${pageHead("Certificados y diplomas", "Emite documentos que cualquier persona puede validar y descargar en la página pública “Validación de Documentos” con el RUT del alumno.")}
     <div class="stack">
       <section class="panel"><h2>Emitir documento</h2>
@@ -1505,8 +1511,8 @@ async function certificatesPage() {
           <label class="field"><span>Archivo (PDF o imagen)</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required><small>Máximo 20 MB.</small></label>
           <div><button class="btn">Emitir y publicar</button></div>
         </form></section>
-      <section class="panel table-wrap"><h2>Documentos emitidos</h2>
-        ${rows.length ? `<table><thead><tr><th>RUT</th><th>Alumno</th><th>Tipo</th><th>Curso</th><th>Emisión</th><th>Acciones</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : empty("Sin documentos", "Los certificados y diplomas que emitas aparecerán aquí.")}</section>
+      <section class="panel"><h2>Documentos emitidos</h2>
+        ${rows.length ? rows.join("") : empty("Sin documentos", "Los certificados y diplomas que emitas aparecerán aquí.")}</section>
     </div>`;
 }
 async function paymentInfoPage() {

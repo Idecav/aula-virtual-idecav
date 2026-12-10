@@ -306,3 +306,7 @@
 .cert-valid{color:#1f7a45;font-weight:700;font-size:.85rem}
 .cert-message{padding:14px 16px;border-radius:10px;background:rgba(0,0,0,.05);margin:0}
 .cert-description{white-space:pre-line;color:#444}
+
+.cert-group{border:1px solid var(--line,#d8d8d8);border-radius:10px;margin-top:10px;overflow:hidden}
+.cert-group>summary{cursor:pointer;font-weight:700;padding:12px 14px;background:rgba(0,0,0,.04)}
+.cert-group .table-wrap{padding:0 8px 8px}
