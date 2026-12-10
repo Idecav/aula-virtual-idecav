@@ -324,3 +324,10 @@
 .public-validation-banner{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-top:34px;padding:26px 28px;border-radius:16px;background:#eef2fd;border:1px solid #d6def5}
 .public-validation-banner h3{margin:0 0 6px;font-family:Manrope,sans-serif}
 .public-validation-banner p{margin:0;color:#53617d;font-size:.9rem;line-height:1.6;max-width:560px}
+
+.public-subnav{min-width:0;padding:0;background:transparent;border:0;border-radius:0;box-shadow:none;left:auto;right:0}
+.public-subnav a{position:relative;isolation:isolate;display:flex;align-items:center;justify-content:center;padding:12px 22px;border-radius:0;background:transparent;color:#3158d4;white-space:nowrap}
+.public-subnav a:before{content:"";position:absolute;inset:0;z-index:-1;background:#eef2fd;clip-path:polygon(0 0,calc(100% - 9px) 0,100% 100%,9px 100%);transition:background-color .2s;filter:drop-shadow(0 6px 10px #111b3426)}
+.public-subnav a:hover,.public-subnav a:focus-visible,.public-subnav a[aria-current="page"]{background:transparent;color:#fff}
+.public-subnav a:hover:before,.public-subnav a:focus-visible:before,.public-subnav a[aria-current="page"]:before{background:#3158d4}
+@media(max-width:760px){.public-subnav{padding:0 0 6px 16px}.public-subnav a{justify-content:flex-start;padding:12px 14px;border-bottom:1px solid #e8ecf5;color:#3158d4}.public-subnav a:before{display:none}.public-subnav a:hover,.public-subnav a:focus-visible{background:#3158d4;color:#fff}}
