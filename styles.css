@@ -334,3 +334,10 @@
 .public-subnav{left:0;right:0}
 .public-subnav a{white-space:normal;text-align:center;line-height:1.25;padding:10px 18px}
 @media(max-width:760px){.public-subnav a{text-align:left;padding:12px 14px}}
+
+.public-graduate-carousel{max-width:min(540px,calc((100vh - 140px)*9/16))}
+.public-graduate-slide{position:relative;aspect-ratio:9/16}
+.public-graduate-slide img{position:absolute;inset:0;object-position:center center;transition:transform .7s ease-in-out}
+.public-graduate-slide img.graduate-incoming{transform:translateX(100%)}
+.public-graduate-slide img.graduate-enter{transform:translateX(0)}
+.public-graduate-slide img.graduate-leave{transform:translateX(-100%)}

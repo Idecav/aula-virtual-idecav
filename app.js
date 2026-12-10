@@ -645,13 +645,29 @@ function stopGraduateCarousel() {
   graduateCarouselTimer = null;
 }
 
+let graduateSliding = false;
 function setGraduatePhoto(index) {
-  const image = root.querySelector("[data-graduate-slide]");
-  if (!image) return;
-  graduateCarouselIndex = index;
-  image.src = graduatePhotos[index];
-  image.alt = "Fotografía de graduados de Idecav";
-  image.style.objectPosition = `center ${graduatePhotoPositions[index]}%`;
+  const current = root.querySelector("[data-graduate-slide]");
+  if (!current || graduateSliding) return;
+  graduateSliding = true;
+  const next = new Image();
+  next.alt = "Fotografía de graduados de Idecav";
+  next.className = "graduate-incoming";
+  next.src = graduatePhotos[index];
+  next.decode().catch(() => {}).then(() => {
+    if (!current.isConnected) { graduateSliding = false; return; }
+    current.parentElement.appendChild(next);
+    void next.offsetWidth;
+    next.classList.add("graduate-enter");
+    current.classList.add("graduate-leave");
+    setTimeout(() => {
+      current.remove();
+      next.className = "";
+      next.setAttribute("data-graduate-slide", "");
+      graduateCarouselIndex = index;
+      graduateSliding = false;
+    }, 700);
+  });
 }
 
 function showRandomGraduatePhoto() {
@@ -662,7 +678,7 @@ function showRandomGraduatePhoto() {
 
 function startGraduateCarousel() {
   if (graduateCarouselTimer !== null) return;
-  graduateCarouselTimer = setInterval(showRandomGraduatePhoto, 2000);
+  graduateCarouselTimer = setInterval(showRandomGraduatePhoto, 3000);
 }
 
 function setMobileNavigationOpen(open) {
@@ -723,7 +739,7 @@ function renderPublicPageContent(page) {
     return `<section class="public-graduates">
       <div class="public-graduate-carousel" role="region" aria-label="Carrusel de fotografías de graduados">
         <figure class="public-graduate-slide">
-          <img src="${graduatePhotos[graduateCarouselIndex]}" alt="Fotografía de graduados de Idecav" style="object-position:center ${graduatePhotoPositions[graduateCarouselIndex]}%" data-graduate-slide>
+          <img src="${graduatePhotos[graduateCarouselIndex]}" alt="Fotografía de graduados de Idecav" data-graduate-slide>
         </figure>
       </div>
     </section>`;
