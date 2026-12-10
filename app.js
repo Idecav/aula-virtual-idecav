@@ -737,6 +737,11 @@ function renderPublicPageContent(page) {
   }
   if (page === "graduates") {
     return `<section class="public-graduates">
+      <header class="public-graduate-intro">
+        <span class="public-graduate-kicker">✦ DISCIPULADO 2026 · PRESENCIAL</span>
+        <h1>Graduados</h1>
+        <p>Celebramos a quienes culminaron el curso <strong>Discipulado 2026</strong> en formato presencial: más de dos meses de esfuerzo, constancia y crecimiento en la Palabra. ¡Felicitaciones, gracias por perseverar!</p>
+      </header>
       <div class="public-graduate-carousel" role="region" aria-label="Carrusel de fotografías de graduados">
         <figure class="public-graduate-slide">
           <img src="${graduatePhotos[graduateCarouselIndex]}" alt="Fotografía de graduados de Idecav" data-graduate-slide>

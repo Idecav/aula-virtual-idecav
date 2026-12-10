@@ -341,3 +341,9 @@
 .public-graduate-slide img.graduate-incoming{transform:translateX(100%)}
 .public-graduate-slide img.graduate-enter{transform:translateX(0)}
 .public-graduate-slide img.graduate-leave{transform:translateX(-100%)}
+.public-graduate-intro{position:relative;z-index:1;max-width:640px;margin:0 auto 34px;text-align:center}
+.public-graduate-kicker{display:inline-block;margin-bottom:14px;color:#9db3ff;font-size:.74rem;font-weight:800;letter-spacing:.16em}
+.public-graduate-intro h1{margin:0 0 14px;font-size:clamp(2.4rem,5vw,3.6rem);line-height:1.05;letter-spacing:-.05em;color:#fff}
+.public-graduate-intro h1:after{content:"";display:block;width:64px;height:3px;margin:16px auto 0;border-radius:3px;background:#6f8cff}
+.public-graduate-intro p{margin:0;color:#d5def5;font-size:1.02rem;line-height:1.75}
+.public-graduate-intro strong{color:#fff}
