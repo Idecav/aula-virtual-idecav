@@ -347,3 +347,5 @@
 .public-graduate-intro h1:after{content:"";display:block;width:64px;height:3px;margin:16px auto 0;border-radius:3px;background:#6f8cff}
 .public-graduate-intro p{margin:0;color:#d5def5;font-size:1.02rem;line-height:1.75}
 .public-graduate-intro strong{color:#fff}
+.public-graduates-title{padding:34px max(28px,calc((100% - 1160px)/2)) 22px;background:#fff}
+.public-graduates-title h1{margin:0;color:#3158d4;font-size:clamp(2.2rem,4.5vw,3.2rem);line-height:1.05;letter-spacing:-.05em}
