@@ -305,3 +305,4 @@
 .cert-card p{margin:0}
 .cert-valid{color:#1f7a45;font-weight:700;font-size:.85rem}
 .cert-message{padding:14px 16px;border-radius:10px;background:rgba(0,0,0,.05);margin:0}
+.cert-description{white-space:pre-line;color:#444}

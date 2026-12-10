@@ -1499,7 +1499,8 @@ async function certificatesPage() {
           ${field("RUT del alumno (C.I.)", "rut", "", { required: true, maxlength: 14 })}
           ${field("Nombre completo del alumno", "name", "", { required: true, maxlength: 100 })}
           <div class="field"><label for="certificate-type">Tipo de documento</label><select id="certificate-type" name="type"><option>Certificado</option><option>Diploma</option></select></div>
-          ${field("Curso o descripción", "title", "", { required: true, maxlength: 150 })}
+          ${field("Curso", "title", "", { required: true, maxlength: 150 })}
+          ${field("Descripción (cursos impartidos)", "description", "", { textarea: true, maxlength: 2000 })}
           ${field("Fecha de emisión", "issuedAt", new Date().toISOString().slice(0, 10), { type: "date", required: true })}
           <label class="field"><span>Archivo (PDF o imagen)</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required><small>Máximo 20 MB.</small></label>
           <div><button class="btn">Emitir y publicar</button></div>
@@ -2469,6 +2470,7 @@ async function render() {
         case "assignment-create": {
           if (!isStaff()) throw new Error("Solo el profesor puede programar actividades.");
           const title = data.get("title").trim();
+          const description = (data.get("description") || "").trim();
           const type = data.get("type");
           const dueDate = data.get("dueDate");
           const description = data.get("description").trim();
@@ -2710,7 +2712,7 @@ async function render() {
           const person = await getDoc(doc(db, "certificates", key));
           const items = person.exists() ? docs(await getDocs(collection(db, "certificates", key, "items"))).sort((a, b) => (b.issuedAt || "").localeCompare(a.issuedAt || "")) : [];
           box.innerHTML = items.length
-            ? items.map(item => `<article class="cert-card"><span class="cert-valid">✔ Documento válido</span><h3>${esc(item.type)} · ${esc(item.title)}</h3><p>${esc(person.data().name)} · RUT ${esc(formatRut(key))}</p><small>Emitido el ${esc(certificateDate(item.issuedAt))}</small><button type="button" class="btn small" data-action="download-certificate" data-rut="${esc(key)}" data-id="${esc(item.id)}">Descargar ${esc(item.type.toLowerCase())}</button></article>`).join("")
+            ? items.map(item => `<article class="cert-card"><span class="cert-valid">✔ Documento válido</span><h3>${esc(item.type)} · ${esc(item.title)}</h3><p>${esc(person.data().name)} · RUT ${esc(formatRut(key))}</p>${item.description ? `<p class="cert-description">${esc(item.description)}</p>` : ""}<small>Emitido el ${esc(certificateDate(item.issuedAt))}</small><button type="button" class="btn small" data-action="download-certificate" data-rut="${esc(key)}" data-id="${esc(item.id)}">Descargar ${esc(item.type.toLowerCase())}</button></article>`).join("")
             : `<p class="cert-message">No se encontraron documentos emitidos para el RUT ${esc(formatRut(key))}. Si crees que es un error, contacta a Idecav.</p>`;
           break;
         }
@@ -2720,6 +2722,7 @@ async function render() {
           if (!rutKey) throw new Error("El RUT no es válido. Revisa el número y el dígito verificador.");
           const name = data.get("name").trim();
           const title = data.get("title").trim();
+          const description = (data.get("description") || "").trim();
           const type = data.get("type");
           const issuedAt = data.get("issuedAt");
           const file = data.get("file");
@@ -2736,7 +2739,7 @@ async function render() {
             path = upload.path;
             await setDoc(doc(db, "certificates", rutKey), { rut: formatRut(rutKey), name, updatedAt: serverTimestamp() }, { merge: true });
             await addDoc(collection(db, "certificates", rutKey, "items"), {
-              type, title, issuedAt, fileName: file.name, fileSize: file.size,
+              type, title, description, issuedAt, fileName: file.name, fileSize: file.size,
               storageProvider: "supabase", storagePath: path, createdAt: serverTimestamp()
             });
           } catch (error) {
