@@ -5,7 +5,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, getCountFromServer, addDoc, setDoc, updateDoc,
-  query, where, onSnapshot, serverTimestamp, Timestamp, deleteDoc, deleteField, runTransaction, writeBatch
+  query, where, orderBy, endBefore, limitToLast, onSnapshot, serverTimestamp, Timestamp, deleteDoc, deleteField, runTransaction, writeBatch
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import {
   getStorage, ref as storageRef, deleteObject, uploadBytes, getDownloadURL
@@ -17,6 +17,7 @@ import { escapeHtml as esc, richField, richContent, richPayload, readRichFields,
 import { courseGradeAverages } from "./js/grades.js?v=2";
 import { createGradeReport } from "./js/grade-report.js?v=1";
 import { installBible, removeBible, dailyVerseCard } from "./js/bible.js?v=6";
+import { installChat, removeChat } from "./js/chat.js?v=1";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -583,6 +584,7 @@ async function enter(user, initialProfile = {}) {
   const suspension = suspensionOf(state.profile);
   if (suspension.active) {
     removeBible();
+    removeChat();
     clearInterval(idleTimer);
     idleTimer = null;
     root.innerHTML = `<div class="loading"><p><strong>Tu acceso está suspendido.</strong><br>${suspension.until ? `Tiempo restante de suspensión:</p><p class="suspension-countdown" id="suspension-countdown" aria-live="off">${countdownText(suspension.until - Date.now())}</p><p>` : "Contacta al administrador del aula para volver a ingresar."}</p><button class="btn secondary" data-action="logout">Cerrar sesión</button></div>`;
@@ -610,6 +612,10 @@ async function enter(user, initialProfile = {}) {
     load: async () => { const snap = await getDoc(bibleRef); return snap.exists() ? snap.data() : null; },
     save: changes => setDoc(bibleRef, changes, { merge: true })
   });
+  installChat({
+    db, user, report,
+    firestore: { collection, doc, setDoc, addDoc, getDocs, query, where, orderBy, endBefore, limitToLast, onSnapshot, serverTimestamp }
+  });
   await render();
 }
 onAuthStateChanged(auth, async user => {
@@ -629,6 +635,7 @@ onAuthStateChanged(auth, async user => {
       state.pendingPayments = null;
       state.assignments = null;
       removeBible();
+      removeChat();
       state.user = null;
       state.profile = null;
       if (state.publicView === "auth") renderAuth(state.authMode);
@@ -713,7 +720,7 @@ function getCurrentPublicPage() {
 function renderPublicPageContent(page) {
   if (page === "about") {
     return `<section class="public-section public-about">
-      <div class="public-section-kicker">01 <span>QUIÉNES SOMOS</span></div>
+      <div class="public-section-kicker"><span>QUIÉNES SOMOS</span></div>
       <div class="public-about-copy">
         <h1>Una formación centrada<br><em>en las Escrituras.</em></h1>
         <p>Idecav ofrece un espacio de formación para estudiar la Biblia, profundizar en las enseñanzas sobre Dios y Jesucristo, y explorar la teología cristiana.</p>
@@ -723,15 +730,15 @@ function renderPublicPageContent(page) {
   }
   if (page === "academics") {
     return `<section class="public-section public-academics">
-      <div class="public-section-kicker">02 <span>ESTRUCTURA ACADÉMICA</span></div>
+      <div class="public-section-kicker"><span>ESTRUCTURA ACADÉMICA</span></div>
       <div class="public-section-heading">
         <div><h1>Explora las áreas<br><em>de estudio bíblico.</em></h1></div>
         <p>Profundiza en las Escrituras y en temas fundamentales de la fe cristiana mediante cursos y recursos formativos.</p>
       </div>
       <div class="public-academic-grid">
-        <article class="public-academic-card"><span class="public-card-number">01</span><span class="public-card-icon">▤</span><h3>Estudio de las Escrituras</h3><p>Explora los libros, contextos y enseñanzas de la Biblia para comprender mejor su mensaje.</p></article>
-        <article class="public-academic-card"><span class="public-card-number">02</span><span class="public-card-icon">↗</span><h3>Teología cristiana</h3><p>Estudia las enseñanzas sobre Dios, la fe y los fundamentos de la vida cristiana.</p></article>
-        <article class="public-academic-card"><span class="public-card-number">03</span><span class="public-card-icon">✳</span><h3>Cristología y escatología</h3><p>Profundiza en la persona y obra de Jesús y en la esperanza futura desde una perspectiva bíblica.</p></article>
+        <article class="public-academic-card"><span class="public-card-icon">▤</span><h3>Estudio de las Escrituras</h3><p>Explora los libros, contextos y enseñanzas de la Biblia para comprender mejor su mensaje.</p></article>
+        <article class="public-academic-card"><span class="public-card-icon">↗</span><h3>Teología cristiana</h3><p>Estudia las enseñanzas sobre Dios, la fe y los fundamentos de la vida cristiana.</p></article>
+        <article class="public-academic-card"><span class="public-card-icon">✳</span><h3>Cristología y escatología</h3><p>Profundiza en la persona y obra de Jesús y en la esperanza futura desde una perspectiva bíblica.</p></article>
       </div>
     </section>`;
   }
@@ -751,7 +758,7 @@ function renderPublicPageContent(page) {
   }
   if (page === "validation") {
     return `<section class="public-section public-validation">
-      <div class="public-section-kicker">05 <span>VALIDACIÓN DE DOCUMENTOS</span></div>
+      <div class="public-section-kicker"><span>VALIDACIÓN DE DOCUMENTOS</span></div>
       <div class="public-section-heading">
         <div><h1>Valida y descarga<br><em>tu certificado o diploma.</em></h1></div>
         <p>Ingresa el RUT (C.I.) del alumno para comprobar que sus documentos fueron emitidos por Idecav y descargarlos.</p>
@@ -765,15 +772,15 @@ function renderPublicPageContent(page) {
   }
   if (page === "information") {
     return `<section class="public-section public-interest">
-      <div class="public-section-kicker">04 <span>INFORMACIÓN PARA ESTUDIANTES</span></div>
+      <div class="public-section-kicker"><span>INFORMACIÓN PARA ESTUDIANTES</span></div>
       <div class="public-section-heading">
         <div><h1>Da el siguiente paso<br><em>en tu formación bíblica.</em></h1></div>
         <p>Aquí encontrarás orientación sobre los contenidos, la inscripción y el acceso a los cursos de Biblia y teología.</p>
       </div>
       <div class="public-interest-grid">
-        <article><span>01 / FORMACIÓN</span><h3>Biblia y teología</h3><p>Conoce los cursos sobre las Escrituras, la teología cristiana, la cristología y la escatología.</p><a href="./estructura-academica.html">Ver áreas de estudio ↗</a></article>
-        <article><span>02 / INSCRIPCIÓN</span><h3>Fechas y valores</h3><p>Próximamente publicaremos las fechas de inscripción y los valores de los cursos bíblicos y teológicos.</p></article>
-        <article><span>03 / ACCESO AL AULA</span><h3>Continúa tus estudios</h3><p>Ingresa al aula virtual para acceder a tus cursos, lecturas y materiales de formación bíblica.</p><button class="link-button" data-action="public-login">Acceder</button></article>
+        <article><span>FORMACIÓN</span><h3>Biblia y teología</h3><p>Conoce los cursos sobre las Escrituras, la teología cristiana, la cristología y la escatología.</p><a href="./estructura-academica.html">Ver áreas de estudio ↗</a></article>
+        <article><span>INSCRIPCIÓN</span><h3>Fechas y valores</h3><p>Próximamente publicaremos las fechas de inscripción y los valores de los cursos bíblicos y teológicos.</p></article>
+        <article><span>ACCESO AL AULA</span><h3>Continúa tus estudios</h3><p>Ingresa al aula virtual para acceder a tus cursos, lecturas y materiales de formación bíblica.</p><button class="link-button" data-action="public-login">Acceder</button></article>
       </div>
       <div class="public-validation-banner">
         <div><h3>Validación de Documentos</h3><p>¿Necesitas comprobar o descargar un certificado o diploma emitido por Idecav? Búscalo con el RUT del alumno.</p></div>

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de reglas del chat</title></head>
+<body><pre id="result">Ejecutando en el emulador aislado...</pre>
+<script type="module">
+const result = document.getElementById("result");
+const project = "demo-aula-chat";
+const root = `http://127.0.0.1:18764/v1/projects/${project}/databases/(default)/documents`;
+const resource = `projects/${project}/databases/(default)/documents`;
+const encode = value => btoa(JSON.stringify(value)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+function token(uid) {
+  const now = Math.floor(Date.now() / 1000);
+  return `${encode({ alg: "none", typ: "JWT" })}.${encode({ iss: `https://securetoken.google.com/${project}`, aud: project, sub: uid, user_id: uid, iat: now, exp: now + 3600, email: `${uid}@example.test`, firebase: { sign_in_provider: "password" } })}.`;
+}
+function field(value) {
+  if (typeof value === "string") return { stringValue: value };
+  if (typeof value === "boolean") return { booleanValue: value };
+  if (Array.isArray(value)) return { arrayValue: { values: value.map(field) } };
+  throw new Error("Tipo de prueba no admitido");
+}
+async function request(method, url, uid, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (uid) headers.Authorization = `Bearer ${uid === "owner" ? uid : token(uid)}`;
+  const response = await fetch(url, { method, headers, body: body && JSON.stringify(body) });
+  return { status: response.status, text: await response.text() };
+}
+function write(path, uid, data, timestamp = false) {
+  return request("POST", `${root}:commit`, uid, { writes: [{
+    update: { name: `${resource}/${path}`, fields: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, field(value)])) },
+    ...(timestamp ? { updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }] } : {})
+  }] });
+}
+function expect(label, response, allowed) {
+  if (allowed ? response.status >= 300 : response.status !== 403) throw new Error(`${label}: HTTP ${response.status} ${response.text}`);
+}
+try {
+  if (location.hostname !== "127.0.0.1") throw new Error("Ejecuta esta prueba solo desde el servidor local.");
+  expect("Limpiar emulador desechable", await request("DELETE", `http://127.0.0.1:18764/emulator/v1/projects/${project}/databases/(default)/documents`, null), true);
+  for (const [uid, name, extra] of [["ana", "Ana Pérez", {}], ["ben", "Ben Soto", {}], ["otra", "Otra Persona", {}], ["suspendida", "Suspendida", { disabled: true }]]) {
+    expect("Preparar usuario", await write(`users/${uid}`, "owner", { name, role: "student", ...extra }), true);
+  }
+  expect("Sin pago puede publicar", await write("liveChat/group/messages/a", "ana", { senderId: "ana", text: "Hola" }, true), true);
+  expect("Sin sesión no lee el chat", await request("GET", `${root}/liveChat/group/messages/a`, null), false);
+  expect("Impedir suplantación en chat grupal", await write("liveChat/group/messages/b", "ana", { senderId: "ben", text: "Hola" }, true), false);
+  expect("Impedir mensaje demasiado largo", await write("liveChat/group/messages/c", "ana", { senderId: "ana", text: "a".repeat(2001) }, true), false);
+  expect("Impedir acceso suspendido", await request("GET", `${root}/liveChat/group/messages/a`, "suspendida"), false);
+  expect("Publicar perfil propio", await write("chatProfiles/ana", "ana", { name: "Ana Pérez", photoUrl: "" }), true);
+  expect("Impedir nombre falso", await write("chatProfiles/ana", "ana", { name: "Ben Soto", photoUrl: "" }), false);
+  expect("Impedir modificar perfil ajeno", await write("chatProfiles/ana", "ben", { name: "Ana Pérez", photoUrl: "" }), false);
+  expect("Crear sala privada", await write("liveChatPrivate/ana_ben", "ana", { members: ["ana", "ben"] }), true);
+  expect("Impedir ocupar un identificador ajeno", await write("liveChatPrivate/ben_otra", "ana", { members: ["ana", "otra"] }), false);
+  expect("Reabrir sala existente", await write("liveChatPrivate/ana_ben", "ben", { members: ["ana", "ben"] }), true);
+  expect("Participante lee sala", await request("GET", `${root}/liveChatPrivate/ana_ben`, "ben"), true);
+  expect("Tercero no lee sala", await request("GET", `${root}/liveChatPrivate/ana_ben`, "otra"), false);
+  const roomsQuery = uid => ({ structuredQuery: {
+    from: [{ collectionId: "liveChatPrivate" }],
+    where: { fieldFilter: { field: { fieldPath: "members" }, op: "ARRAY_CONTAINS", value: { stringValue: uid } } }
+  } });
+  expect("Consultar salas propias", await request("POST", `${root}:runQuery`, "ana", roomsQuery("ana")), true);
+  expect("No consultar salas de otro", await request("POST", `${root}:runQuery`, "otra", roomsQuery("ana")), false);
+  expect("No se pueden cambiar participantes", await write("liveChatPrivate/ana_ben", "ana", { members: ["ana", "otra"] }), false);
+  expect("Enviar privado", await write("liveChatPrivate/ana_ben/messages/a", "ana", { senderId: "ana", text: "Privado" }, true), true);
+  expect("Destinatario lee privado", await request("GET", `${root}/liveChatPrivate/ana_ben/messages/a`, "ben"), true);
+  expect("Tercero no lee privado", await request("GET", `${root}/liveChatPrivate/ana_ben/messages/a`, "otra"), false);
+  expect("Tercero no envía privado", await write("liveChatPrivate/ana_ben/messages/b", "otra", { senderId: "otra", text: "No" }, true), false);
+  expect("Impedir suplantación privada", await write("liveChatPrivate/ana_ben/messages/c", "ana", { senderId: "ben", text: "No" }, true), false);
+  expect("Impedir modificar mensaje", await write("liveChatPrivate/ana_ben/messages/a", "ana", { senderId: "ana", text: "Editado" }, true), false);
+  result.textContent = "PASS";
+} catch (error) {
+  result.textContent = `FAIL: ${error.message}`;
+  console.error(error);
+}
+</script></body></html>

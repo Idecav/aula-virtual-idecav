@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de chat</title><link rel="stylesheet" href="../styles.css"></head>
+<body>
+<pre id="result">Ejecutando...</pre>
+<script type="module">
+import { installChat, removeChat } from "../js/chat.js";
+
+const listeners = new Map();
+const writes = [];
+const profile = { name: "Ana Pérez", photoUrl: "" };
+const other = { name: "Ben Soto", photoUrl: "data:image/jpeg;base64,QQ==" };
+const makeDoc = (id, data) => ({ id, data: () => data, metadata: { hasPendingWrites: false } });
+const initialMessages = Array.from({ length: 100 }, (_, index) =>
+  makeDoc(`id-${String(index).padStart(3, "0")}`, { senderId: "ana", text: "Mensaje anterior", createdAt: null }));
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+function emit(path, docs, changes = docs.map(item => ({ type: "added", doc: item }))) {
+  for (const listener of listeners.get(path) || []) listener({ docs, docChanges: () => changes });
+}
+const firestore = {
+  collection: (_, ...path) => path.join("/"),
+  doc: (_, ...path) => path.join("/"),
+  query: ref => ref,
+  where: () => null,
+  orderBy: () => null,
+  endBefore: () => null,
+  limitToLast: () => null,
+  getDocs: async () => ({ docs: [makeDoc("earlier", { senderId: "ana", text: "Mensaje más antiguo", createdAt: null })] }),
+  serverTimestamp: () => "server-time",
+  onSnapshot(ref, options, callback) {
+    if (typeof options === "function") callback = options;
+    if (!listeners.has(ref)) listeners.set(ref, new Set());
+    listeners.get(ref).add(callback);
+    queueMicrotask(() => {
+      if (!listeners.get(ref).has(callback)) return;
+      if (ref === "users/ana") callback({ exists: () => true, data: () => profile });
+      else if (ref === "chatProfiles") emit(ref, [makeDoc("ana", profile), makeDoc("ben", other)]);
+      else if (ref === "liveChat/group/messages") emit(ref, initialMessages);
+      else emit(ref, []);
+    });
+    return () => listeners.get(ref).delete(callback);
+  },
+  async setDoc(ref, data) { writes.push({ ref, data }); },
+  async addDoc(ref, data) { writes.push({ ref, data }); }
+};
+function assert(condition, message) { if (!condition) throw new Error(message); }
+
+try {
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  installChat({ db: {}, user: { uid: "ana" }, firestore, report: error => { throw error; } });
+  await tick();
+  assert(writes.some(item => item.ref === "chatProfiles/ana" && item.data.name === "Ana Pérez"), "No sincroniza el perfil");
+  const incoming = makeDoc("z-new", { senderId: "ben", text: "<img src=x onerror=alert(1)>", createdAt: null });
+  emit("liveChat/group/messages", [...initialMessages.slice(1), incoming], [{ type: "added", doc: incoming }]);
+  await tick();
+  assert(document.title.startsWith("(1) "), "No avisa en el título");
+  assert(!document.querySelector(".chat-badge").hidden, "No muestra indicador");
+  document.querySelector(".chat-toggle").click();
+  assert(!document.title.startsWith("(1) "), "No limpia la notificación al leer");
+  assert(document.querySelector(".chat-message:last-child strong").textContent === "Ben Soto", "No muestra nombre");
+  assert(document.querySelector(".chat-message:last-child .chat-avatar img").getAttribute("src") === other.photoUrl, "No muestra foto");
+  assert(!document.querySelector(".chat-message p img"), "El mensaje no se escapó");
+  assert(!document.querySelector(".chat-older").hidden, "No permite cargar historial");
+  document.querySelector(".chat-older").click();
+  await tick();
+  assert(document.querySelector(".chat-messages").textContent.includes("Mensaje más antiguo"), "No carga historial anterior");
+  const select = document.querySelector(".chat-picker select");
+  select.value = "ben";
+  select.dispatchEvent(new Event("change"));
+  const input = document.querySelector(".chat-form textarea");
+  input.value = "Hola Ben";
+  document.querySelector(".chat-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await tick();
+  assert(writes.some(item => item.ref === "liveChatPrivate/ana_ben" && item.data.members.join(",") === "ana,ben"), "No crea conversación privada");
+  assert(writes.some(item => item.ref === "liveChatPrivate/ana_ben/messages" && item.data.text === "Hola Ben"), "No envía mensaje privado");
+  removeChat();
+  assert(!document.querySelector(".chat-root"), "No elimina el chat al cerrar sesión");
+  assert([...listeners.values()].every(group => group.size === 0), "No desconecta los listeners");
+  document.getElementById("result").textContent = "PASS";
+} catch (error) {
+  document.getElementById("result").textContent = `FAIL: ${error.message}`;
+  console.error(error);
+}
+</script>
+</body>
+</html>

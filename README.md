@@ -8,6 +8,18 @@ El flujo de GitHub Actions de `.github/workflows/pages.yml` publica el contenido
 
 Después de publicar, en Firebase Console agrega el dominio de GitHub Pages (por ejemplo, `idecav.github.io`) a **Authentication → Settings → Authorized domains**. El sitio anterior en Firebase Hosting puede mantenerse activo.
 
+## Chat en vivo
+
+Los miembros que inician sesión pueden abrir **Chat** junto a **Abrir mi Biblia**. Incluye una conversación grupal y conversaciones privadas entre dos miembros, sin requisito de pago. Cada mensaje muestra el nombre y la foto actuales del perfil; si no hay foto, muestra una inicial. Los miembros aparecen como contactos después de iniciar sesión al menos una vez desde que se active el chat.
+
+El historial se guarda en Firestore y se pueden cargar mensajes anteriores. Las reglas permiten leer cada conversación privada solo a sus participantes; no es cifrado de extremo a extremo. El nombre y la foto se comparten con los miembros autenticados para el directorio del chat. Los mensajes no se eliminan automáticamente. Las escuchas en tiempo real y el historial consumen lecturas y almacenamiento de Firestore; revisa las cuotas del plan.
+
+El indicador del botón y el título de la pestaña avisan de mensajes nuevos mientras el aula está abierta. Los avisos no se guardan al recargar ni llegan con la app cerrada: las notificaciones push quedan pendientes. La app Android actual usa la web publicada, por lo que verá el chat abierto después de publicar la actualización.
+
+Antes de publicar la web, despliega las reglas de `firestore.rules` en el proyecto correcto. El chat no funcionará con las reglas anteriores. Comprueba después el acceso con dos cuentas de prueba y una tercera cuenta ajena.
+
+Las pruebas visuales simuladas se pueden abrir en `tests/chat_test.html` desde el servidor local. Las pruebas `tests/chat_rules_test.html` y `tests/chat_integration_test.html` requieren un emulador de Firestore **desechable** en `127.0.0.1:18764` para `demo-aula-chat`, con estas reglas cargadas. Ambas borran los datos de ese proyecto en el emulador antes de ejecutarse: nunca las uses con datos que quieras conservar.
+
 ## Calendario y entregas
 
 Las actividades y los metadatos de cada entrega continúan en Firestore, en `assignments/{assignmentId}/submissions/{studentUid}`. Una vez desplegadas las funciones y configurada la clave pública, los archivos nuevos se guardarán en el bucket privado `entregas-alumnos` de Supabase Storage, con un máximo de 20 MB. No se habilitan políticas de acceso directo al bucket: las Edge Functions validan el ID token de Firebase y el rol guardado en `users/{uid}` antes de emitir una URL temporal de carga o descarga. El alumno solo puede operar sobre su propia ruta; el profesor puede revisar las entregas y eliminar un archivo únicamente después de confirmar su descarga.

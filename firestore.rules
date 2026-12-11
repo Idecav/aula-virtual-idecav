@@ -92,6 +92,67 @@ service cloud.firestore {
         (request.resource.data.photoUrl == '' || request.resource.data.photoUrl.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+'));
       allow delete: if isAdmin();
     }
+    match /chatProfiles/{uid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == uid &&
+        exists(/databases/$(database)/documents/users/$(uid)) &&
+        request.resource.data.keys().hasOnly(['name', 'photoUrl']) &&
+        request.resource.data.keys().hasAll(['name', 'photoUrl']) &&
+        request.resource.data.name == get(/databases/$(database)/documents/users/$(uid)).data.name &&
+        request.resource.data.photoUrl == (
+          'photoUrl' in get(/databases/$(database)/documents/users/$(uid)).data
+          ? get(/databases/$(database)/documents/users/$(uid)).data.photoUrl : ''
+        );
+      allow delete: if isAdmin();
+    }
+    match /liveChat/group/messages/{messageId} {
+      allow read: if signedIn();
+      allow create: if signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        request.resource.data.keys().hasOnly(['senderId', 'text', 'createdAt']) &&
+        request.resource.data.keys().hasAll(['senderId', 'text', 'createdAt']) &&
+        request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.text is string &&
+        request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000 &&
+        request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+    match /liveChatPrivate/{roomId} {
+      function member() {
+        return signedIn() && request.auth.uid in resource.data.members;
+      }
+      allow read: if member();
+      allow create: if signedIn() &&
+        request.resource.data.keys().hasOnly(['members']) &&
+        request.resource.data.keys().hasAll(['members']) &&
+        request.resource.data.members is list && request.resource.data.members.size() == 2 &&
+        request.resource.data.members[0] is string && request.resource.data.members[1] is string &&
+        request.resource.data.members[0] != request.resource.data.members[1] &&
+        roomId == request.resource.data.members[0] + '_' + request.resource.data.members[1] &&
+        request.auth.uid in request.resource.data.members &&
+        exists(/databases/$(database)/documents/users/$(request.resource.data.members[0])) &&
+        exists(/databases/$(database)/documents/users/$(request.resource.data.members[1])) &&
+        !isSuspended(get(/databases/$(database)/documents/users/$(request.resource.data.members[0])).data) &&
+        !isSuspended(get(/databases/$(database)/documents/users/$(request.resource.data.members[1])).data);
+      allow update: if member() && request.resource.data == resource.data;
+      allow delete: if false;
+      match /messages/{messageId} {
+        function roomMember() {
+          return signedIn() &&
+            exists(/databases/$(database)/documents/liveChatPrivate/$(roomId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/liveChatPrivate/$(roomId)).data.members;
+        }
+        allow read: if roomMember();
+        allow create: if roomMember() &&
+          request.resource.data.keys().hasOnly(['senderId', 'text', 'createdAt']) &&
+          request.resource.data.keys().hasAll(['senderId', 'text', 'createdAt']) &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.text is string &&
+          request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000 &&
+          request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
     match /courses/{courseId} {
       allow read: if isStaff() || (signedIn() && resource.data.published == true);
       allow write: if isStaff();

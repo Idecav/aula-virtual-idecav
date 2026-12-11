@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de integración del chat</title><link rel="stylesheet" href="../styles.css"></head>
+<body><pre id="result">Ejecutando en el emulador aislado...</pre>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import * as firestore from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { installChat, removeChat } from "../js/chat.js";
+
+const result = document.getElementById("result");
+const projectId = "demo-aula-chat";
+const root = `http://127.0.0.1:18764/v1/projects/${projectId}/databases/(default)/documents`;
+const waitFor = async (condition, label) => {
+  for (let i = 0; i < 100; i++) {
+    if (errors.length) throw new Error(errors.join(", "));
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error(label);
+};
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+const errors = [];
+try {
+  if (location.hostname !== "127.0.0.1") throw new Error("Ejecuta esta prueba solo desde el servidor local.");
+  const reset = await fetch(`http://127.0.0.1:18764/emulator/v1/projects/${projectId}/databases/(default)/documents`, { method: "DELETE" });
+  check(reset.ok, "No se pudo limpiar el emulador");
+  for (const [uid, name] of [["ana", "Ana Pérez"], ["ben", "Ben Soto"], ["cata", "Cata Rojas"]]) {
+    const response = await fetch(`${root}/users/${uid}`, {
+      method: "PATCH", headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
+      body: JSON.stringify({ fields: { name: { stringValue: name }, role: { stringValue: "student" } } })
+    });
+    check(response.ok, "No se pudo preparar el usuario");
+  }
+  const connect = uid => {
+    const app = initializeApp({ projectId, apiKey: "demo-key" }, `chat-${uid}`);
+    const db = firestore.getFirestore(app);
+    firestore.connectFirestoreEmulator(db, "127.0.0.1", 18764, { mockUserToken: { sub: uid, email: `${uid}@example.test` } });
+    return db;
+  };
+  const ana = connect("ana");
+  const ben = connect("ben");
+  const cata = connect("cata");
+  await firestore.setDoc(firestore.doc(ben, "chatProfiles", "ben"), { name: "Ben Soto", photoUrl: "" });
+  await firestore.setDoc(firestore.doc(cata, "chatProfiles", "cata"), { name: "Cata Rojas", photoUrl: "" });
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
+  await waitFor(() => [...document.querySelectorAll(".chat-picker option")].some(option => option.value === "ben"), "No aparece el contacto");
+  await waitFor(() => document.querySelector(".chat-status").textContent.startsWith("Elige"), "No se conectó el chat");
+  await new Promise(resolve => setTimeout(resolve, 500));
+  await firestore.addDoc(firestore.collection(ben, "liveChat", "group", "messages"), { senderId: "ben", text: "Hola a todos", createdAt: firestore.serverTimestamp() });
+  await waitFor(() => document.title.startsWith("(1) "), "No se notificó el mensaje grupal");
+  document.querySelector(".chat-toggle").click();
+  await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Hola a todos"), "No aparece el mensaje grupal");
+  check(!document.title.startsWith("(1) "), "No se limpió el aviso");
+  const select = document.querySelector(".chat-picker select");
+  select.value = "ben";
+  select.dispatchEvent(new Event("change"));
+  const text = document.querySelector(".chat-form textarea");
+  text.value = "Hola Ben";
+  document.querySelector(".chat-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Hola Ben"), "No se envió el mensaje privado");
+  const received = await firestore.getDocs(firestore.query(firestore.collection(ben, "liveChatPrivate", "ana_ben", "messages"), firestore.orderBy("createdAt")));
+  check(received.docs.some(item => item.data().text === "Hola Ben"), "El destinatario no puede leer el privado");
+  select.value = "";
+  select.dispatchEvent(new Event("change"));
+  await firestore.addDoc(firestore.collection(ben, "liveChatPrivate", "ana_ben", "messages"), { senderId: "ben", text: "Respuesta", createdAt: firestore.serverTimestamp() });
+  await waitFor(() => document.title.startsWith("(1) "), "No se notificó la respuesta privada");
+  select.value = "ben";
+  select.dispatchEvent(new Event("change"));
+  check(!document.title.startsWith("(1) "), "No se limpió el aviso privado");
+  select.value = "";
+  select.dispatchEvent(new Event("change"));
+  await firestore.setDoc(firestore.doc(cata, "liveChatPrivate", "ana_cata"), { members: ["ana", "cata"] });
+  await firestore.addDoc(firestore.collection(cata, "liveChatPrivate", "ana_cata", "messages"), { senderId: "cata", text: "Primera conversación", createdAt: firestore.serverTimestamp() });
+  await waitFor(() => document.title.startsWith("(1) "), "No se notificó una conversación nueva");
+  select.value = "cata";
+  select.dispatchEvent(new Event("change"));
+  await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Primera conversación"), "No aparece la conversación nueva");
+  check(errors.length === 0, `Errores de chat: ${errors.join(", ")}`);
+  result.textContent = "PASS";
+} catch (error) {
+  result.textContent = `FAIL: ${error.message}${errors.length ? ` (${errors.join(", ")})` : ""}`;
+  console.error(error);
+} finally {
+  removeChat();
+}
+</script></body></html>
