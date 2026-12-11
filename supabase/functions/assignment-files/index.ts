@@ -1,5 +1,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 import { createRemoteJWKSet, jwtVerify } from "npm:jose@5.9.6";
+import { S3Client, GetObjectCommand } from "npm:@aws-sdk/client-s3@3.750.0";
+import { createPresignedPost } from "npm:@aws-sdk/s3-presigned-post@3.750.0";
+import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.750.0";
 
 const FIREBASE_PROJECT_ID = "aula-virtual-idecav";
 const BUCKET = "entregas-alumnos";
@@ -8,6 +11,8 @@ const CERTIFICATE_ROOT = "certificates";
 const RUT_KEY = /^[0-9]{7,8}[0-9K]$/;
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const SIGNED_URL_SECONDS = 60;
+const ORACLE_REGION = "sa-santiago-1";
+const ORACLE_BUCKET = "idecav-archivos";
 const FIRESTORE_ROOT = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 const FIREBASE_ISSUER = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
 const FIREBASE_KEYS = createRemoteJWKSet(
@@ -30,6 +35,21 @@ if (!SUPABASE_URL || !SERVICE_KEY) {
 const storageAdmin = createClient(SUPABASE_URL, SERVICE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false }
 });
+
+function oracleStorage() {
+  const namespace = Deno.env.get("ORACLE_NAMESPACE");
+  const accessKeyId = Deno.env.get("ORACLE_ACCESS_KEY_ID");
+  const secretAccessKey = Deno.env.get("ORACLE_SECRET_ACCESS_KEY");
+  if (!namespace || !/^[a-z0-9]+$/.test(namespace) || !accessKeyId || !secretAccessKey) {
+    throw new Error("Oracle Object Storage credentials or namespace are not configured.");
+  }
+  return new S3Client({
+    region: ORACLE_REGION,
+    endpoint: `https://${namespace}.compat.objectstorage.${ORACLE_REGION}.oraclecloud.com`,
+    forcePathStyle: true,
+    credentials: { accessKeyId, secretAccessKey }
+  });
+}
 
 class HttpError extends Error {
   status: number;
@@ -230,10 +250,19 @@ async function handleOperation(request: Request, body: Record<string, unknown>) 
     const rutKey = requireRutKey(body.rutKey);
     const itemId = requireDocumentId(body.itemId, "El documento");
     const item = await getFirestoreDocument(`certificates/${rutKey}/items/${itemId}`);
-    if (!item || stringField(item, "storageProvider") !== "supabase") {
+    const provider = item ? stringField(item, "storageProvider") : "";
+    if (!item || !["supabase", "oracle"].includes(provider)) {
       throw new HttpError(404, "El documento ya no está disponible.");
     }
     const path = assertCertificatePath(stringField(item, "storagePath"), rutKey);
+    if (provider === "oracle") {
+      const url = await getSignedUrl(oracleStorage(), new GetObjectCommand({
+        Bucket: ORACLE_BUCKET,
+        Key: path,
+        ResponseContentDisposition: "attachment"
+      }), { expiresIn: SIGNED_URL_SECONDS });
+      return { url, expiresIn: SIGNED_URL_SECONDS };
+    }
     const { data, error } = await storageAdmin.storage.from(BUCKET).createSignedUrl(path, SIGNED_URL_SECONDS, {
       download: stringField(item, "fileName") || true
     });
@@ -361,6 +390,19 @@ async function handleOperation(request: Request, body: Record<string, unknown>) 
     const rutKey = requireRutKey(body.rutKey);
     const { safeName, contentType } = validateFile(body.fileName, body.fileType, body.fileSize);
     const path = `${CERTIFICATE_ROOT}/${rutKey}/${crypto.randomUUID()}-${safeName}`;
+    if (body.supportsOracle === true && Deno.env.get("ORACLE_CERTIFICATE_UPLOADS") === "enabled") {
+      const { url, fields } = await createPresignedPost(oracleStorage(), {
+        Bucket: ORACLE_BUCKET,
+        Key: path,
+        Expires: SIGNED_URL_SECONDS,
+        Fields: { "Content-Type": contentType },
+        Conditions: [
+          { "Content-Type": contentType },
+          ["content-length-range", 1, Number(body.fileSize)]
+        ]
+      });
+      return { path, provider: "oracle", url, fields, contentType, expiresIn: SIGNED_URL_SECONDS };
+    }
     const { data, error } = await storageAdmin.storage.from(BUCKET).createSignedUploadUrl(path, { upsert: false });
     if (error || !data?.token) {
       console.error("Supabase Storage could not create a signed upload URL for a certificate.", error);
@@ -372,8 +414,9 @@ async function handleOperation(request: Request, body: Record<string, unknown>) 
   if (operation === "delete-certificate") {
     if (user.role !== "admin") throw new HttpError(403, "Solo el administrador puede eliminar certificados.");
     const rutKey = requireRutKey(body.rutKey);
-    await removeObject(assertCertificatePath(body.path, rutKey));
-    return { deleted: true };
+    assertCertificatePath(body.path, rutKey);
+    // Older clients may still request deletion; certificate files must be kept.
+    return { deleted: false };
   }
 
   throw new HttpError(400, "La operación de archivo solicitada no es válida.");

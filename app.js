@@ -74,6 +74,11 @@ const formatRut = key => `${key.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, ".
 const certificateDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "")
   ? new Date(`${value}T12:00:00`).toLocaleDateString("es-CL", { day: "numeric", month: "long", year: "numeric" })
   : "";
+function isOracleStorageUrl(url) {
+  return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+    /^[a-z0-9]+\.compat\.objectstorage\.sa-santiago-1\.oraclecloud\.com$/.test(url.hostname) &&
+    (url.pathname === "/idecav-archivos" || url.pathname.startsWith("/idecav-archivos/"));
+}
 async function publicCertificateUrl(rutKey, itemId) {
   const response = await fetch(assignmentFilesEndpoint, {
     method: "POST",
@@ -84,7 +89,7 @@ async function publicCertificateUrl(rutKey, itemId) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok || typeof result.url !== "string") throw new Error(typeof result.error === "string" ? result.error : "No se pudo preparar la descarga.");
   const url = new URL(result.url, `${supabaseConfig.url}/`);
-  if (url.origin !== new URL(supabaseConfig.url).origin || url.protocol !== "https:") throw new Error("El servicio devolvió una dirección de descarga no válida.");
+  if ((url.origin !== new URL(supabaseConfig.url).origin || url.protocol !== "https:") && !isOracleStorageUrl(url)) throw new Error("El servicio devolvió una dirección de descarga no válida.");
   return url.href;
 }
 function suspensionOf(profile) {
@@ -463,6 +468,34 @@ async function requestAssignmentFile(payload) {
     throw new Error(typeof result.error === "string" ? result.error : `No se pudo completar la operación de archivo (HTTP ${response.status}).`);
   }
   return result;
+}
+
+async function uploadCertificate(rutKey, file) {
+  const upload = await requestAssignmentFile({
+    operation: "create-certificate-upload", rutKey, fileName: file.name,
+    fileType: file.type, fileSize: file.size, supportsOracle: true
+  });
+  if (upload.provider === "oracle") {
+    const url = new URL(upload.url);
+    if (!isOracleStorageUrl(url) || !upload.fields || typeof upload.fields !== "object" || Array.isArray(upload.fields)) {
+      throw new Error("El servicio devolvió una carga de archivo no válida.");
+    }
+    const form = new FormData();
+    for (const [name, value] of Object.entries(upload.fields)) {
+      if (typeof value !== "string") throw new Error("El servicio devolvió una carga de archivo no válida.");
+      form.append(name, value);
+    }
+    form.append("file", file);
+    const response = await fetch(url.href, { method: "POST", body: form, credentials: "omit", redirect: "error" });
+    if (!response.ok) throw new Error(`No se pudo subir el documento a Oracle (HTTP ${response.status}).`);
+    return { path: upload.path, provider: "oracle" };
+  }
+  if (upload.provider !== undefined && upload.provider !== "supabase") throw new Error("Proveedor de archivos no reconocido.");
+  const { error } = await supabaseClient.storage.from("entregas-alumnos").uploadToSignedUrl(
+    upload.path, upload.token, file, { contentType: upload.contentType }
+  );
+  if (error) throw error;
+  return { path: upload.path, provider: "supabase" };
 }
 
 async function requestClassroomAccess(payload) {
@@ -1935,14 +1968,12 @@ async function render() {
       } else if (action === "delete-certificate") {
         if (!isAdmin()) throw new Error("Solo los administradores pueden eliminar certificados.");
         const rutKey = button.dataset.rut;
-        if (!confirm("¿Eliminar este documento? Dejará de poder validarse y descargarse.")) return;
+        if (!confirm("¿Retirar este documento del aula? Dejará de poder validarse y descargarse, pero su archivo se conservará en el almacenamiento.")) return;
         const itemRef = doc(db, "certificates", rutKey, "items", id);
-        const item = await getDoc(itemRef);
-        if (item.exists() && item.data().storagePath) await requestAssignmentFile({ operation: "delete-certificate", rutKey, path: item.data().storagePath });
         await deleteDoc(itemRef);
         const remaining = await getDocs(collection(db, "certificates", rutKey, "items"));
         if (remaining.empty) await deleteDoc(doc(db, "certificates", rutKey));
-        notify("Documento eliminado.");
+        notify("Documento retirado del aula. No se solicitó borrar su archivo.");
         await render();
         return;
       } else if (action === "download-material") {
@@ -2798,43 +2829,23 @@ async function render() {
             const current = await getDoc(itemRef);
             if (!current.exists()) throw new Error("El documento ya no existe.");
             const changes = { type, title, description, issuedAt, updatedAt: serverTimestamp() };
-            let newPath = null;
-            try {
-              if (hasFile) {
-                const upload = await requestAssignmentFile({ operation: "create-certificate-upload", rutKey, fileName: file.name, fileType: file.type, fileSize: file.size });
-                const { error } = await supabaseClient.storage.from("entregas-alumnos").uploadToSignedUrl(upload.path, upload.token, file, { contentType: upload.contentType });
-                if (error) throw error;
-                newPath = upload.path;
-                Object.assign(changes, { fileName: file.name, fileSize: file.size, storagePath: newPath });
-              }
-              await setDoc(doc(db, "certificates", rutKey), { name, updatedAt: serverTimestamp() }, { merge: true });
-              await updateDoc(itemRef, changes);
-            } catch (error) {
-              if (newPath) await requestAssignmentFile({ operation: "delete-certificate", rutKey, path: newPath }).catch(console.error);
-              throw error;
+            if (hasFile) {
+              const upload = await uploadCertificate(rutKey, file);
+              Object.assign(changes, { fileName: file.name, fileSize: file.size, storagePath: upload.path, storageProvider: upload.provider });
             }
-            const oldPath = current.data().storagePath;
-            if (newPath && oldPath) await requestAssignmentFile({ operation: "delete-certificate", rutKey, path: oldPath }).catch(console.error);
+            await setDoc(doc(db, "certificates", rutKey), { name, updatedAt: serverTimestamp() }, { merge: true });
+            await updateDoc(itemRef, changes);
             state.certEdit = null;
             notify("Documento actualizado.");
             await render();
             break;
           }
-          let path = null;
-          try {
-            const upload = await requestAssignmentFile({ operation: "create-certificate-upload", rutKey, fileName: file.name, fileType: file.type, fileSize: file.size });
-            const { error } = await supabaseClient.storage.from("entregas-alumnos").uploadToSignedUrl(upload.path, upload.token, file, { contentType: upload.contentType });
-            if (error) throw error;
-            path = upload.path;
-            await setDoc(doc(db, "certificates", rutKey), { rut: formatRut(rutKey), name, updatedAt: serverTimestamp() }, { merge: true });
-            await addDoc(collection(db, "certificates", rutKey, "items"), {
-              type, title, description, issuedAt, fileName: file.name, fileSize: file.size,
-              storageProvider: "supabase", storagePath: path, createdAt: serverTimestamp()
-            });
-          } catch (error) {
-            if (path) await requestAssignmentFile({ operation: "delete-certificate", rutKey, path }).catch(console.error);
-            throw error;
-          }
+          const upload = await uploadCertificate(rutKey, file);
+          await setDoc(doc(db, "certificates", rutKey), { rut: formatRut(rutKey), name, updatedAt: serverTimestamp() }, { merge: true });
+          await addDoc(collection(db, "certificates", rutKey, "items"), {
+            type, title, description, issuedAt, fileName: file.name, fileSize: file.size,
+            storageProvider: upload.provider, storagePath: upload.path, createdAt: serverTimestamp()
+          });
           notify("Documento emitido. Ya se puede validar con el RUT del alumno.");
           await render();
           break;
