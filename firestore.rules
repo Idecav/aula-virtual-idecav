@@ -149,6 +149,7 @@ service cloud.firestore {
       allow read: if signedIn();
       allow create, update: if isAdmin() &&
         exists(/databases/$(database)/documents/liveChat/group/messages/$(messageId)) &&
+        original().senderId == request.auth.uid &&
         request.resource.data.keys().hasOnly(['senderId', 'text', 'expiresAt']) &&
         request.resource.data.keys().hasAll(['senderId', 'text', 'expiresAt']) &&
         request.resource.data.senderId == original().senderId &&

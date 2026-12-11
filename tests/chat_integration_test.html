@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><title>Prueba de integración del chat</title><link rel="stylesheet" href="../styles.css?v=39"></head>
+<head><meta charset="utf-8"><title>Prueba de integración del chat</title><link rel="stylesheet" href="../styles.css?v=40"></head>
 <body><pre id="result">Ejecutando en el emulador aislado...</pre>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
@@ -86,22 +86,31 @@ try {
   try { await firestore.updateDoc(firestore.doc(ben, "liveChat", "group", "messages", groupMessage.id), new firestore.FieldPath("reactions", "ben"), "🔥"); }
   catch (error) { denied = error.code === "permission-denied"; }
   check(denied, "Se permitió una reacción inválida");
-  document.querySelector(".chat-message summary").click();
-  document.querySelector("[data-chat-pin-duration]").value = "hour";
-  document.querySelector("[data-chat-action=pin]").click();
-  await waitFor(() => document.querySelector(".chat-pins").textContent.includes("Hola a todos"), "No aparece el mensaje fijado");
-  const pin = await firestore.getDoc(firestore.doc(ben, "liveChat", "group", "pins", groupMessage.id));
+  check(!document.querySelector(`[data-message-id="${groupMessage.id}"] [data-chat-action=pin]`) &&
+    document.querySelector(`[data-message-id="${groupMessage.id}"] [data-chat-action=private]`), "El mensaje ajeno permite fijar o no permite abrir un privado");
+  denied = false;
+  try { await firestore.setDoc(firestore.doc(ana, "liveChat", "group", "pins", groupMessage.id), { senderId: "ben", text: "Hola a todos", expiresAt: firestore.Timestamp.fromMillis(Date.now() + 3600000) }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un administrador pudo fijar el mensaje de otro usuario");
+  const ownMessage = await firestore.addDoc(firestore.collection(ana, "liveChat", "group", "messages"), { senderId: "ana", text: "Aviso del administrador", createdAt: firestore.serverTimestamp() });
+  await waitFor(() => document.querySelector(`[data-message-id="${ownMessage.id}"] [data-chat-action=pin]`), "No aparece la opción de fijar el mensaje propio");
+  const ownElement = document.querySelector(`.chat-message[data-message-id="${ownMessage.id}"]`);
+  ownElement.querySelector("summary").click();
+  ownElement.querySelector("[data-chat-pin-duration]").value = "hour";
+  ownElement.querySelector("[data-chat-action=pin]").click();
+  await waitFor(() => document.querySelector(".chat-pins").textContent.includes("Aviso del administrador"), "No aparece el mensaje fijado");
+  const pin = await firestore.getDoc(firestore.doc(ben, "liveChat", "group", "pins", ownMessage.id));
   check(pin.exists() && Math.abs(pin.data().expiresAt.toMillis() - Date.now() - 3600000) < 10000, "La caducidad del mensaje fijado es incorrecta");
   denied = false;
-  try { await firestore.deleteDoc(firestore.doc(ben, "liveChat", "group", "pins", groupMessage.id)); }
+  try { await firestore.deleteDoc(firestore.doc(ben, "liveChat", "group", "pins", ownMessage.id)); }
   catch (error) { denied = error.code === "permission-denied"; }
   check(denied, "Un alumno pudo desfijar un mensaje");
   denied = false;
-  try { await firestore.setDoc(firestore.doc(ben, "liveChat", "group", "pins", groupMessage.id), { senderId: "ben", text: "Hola a todos", expiresAt: firestore.Timestamp.fromMillis(Date.now() + 3600000) }); }
+  try { await firestore.setDoc(firestore.doc(ben, "liveChat", "group", "pins", ownMessage.id), { senderId: "ana", text: "Aviso del administrador", expiresAt: firestore.Timestamp.fromMillis(Date.now() + 3600000) }); }
   catch (error) { denied = error.code === "permission-denied"; }
   check(denied, "Un alumno pudo fijar un mensaje");
   denied = false;
-  try { await firestore.setDoc(firestore.doc(ana, "liveChat", "group", "pins", groupMessage.id), { senderId: "ben", text: "Texto falso", expiresAt: firestore.Timestamp.fromMillis(Date.now() + 3600000) }); }
+  try { await firestore.setDoc(firestore.doc(ana, "liveChat", "group", "pins", ownMessage.id), { senderId: "ana", text: "Texto falso", expiresAt: firestore.Timestamp.fromMillis(Date.now() + 3600000) }); }
   catch (error) { denied = error.code === "permission-denied"; }
   check(denied, "Se permitió fijar un texto distinto del original");
   document.querySelector("[data-chat-action=unpin]").click();
@@ -116,8 +125,9 @@ try {
   await waitFor(() => document.querySelector(".chat-pins").hidden, "El fijado no caducó");
   const activePins = await firestore.getDocs(firestore.query(firestore.collection(ana, "liveChat", "group", "pins"), firestore.where("expiresAt", ">", firestore.Timestamp.now())));
   check(activePins.empty, "El fijado vencido reaparecería al recargar");
-  document.querySelector(".chat-message summary").click();
-  document.querySelector("[data-chat-action=private]").click();
+  const otherElement = document.querySelector(`.chat-message[data-message-id="${groupMessage.id}"]`);
+  otherElement.querySelector("details").open = true;
+  otherElement.querySelector("[data-chat-action=private]").click();
   check(document.querySelector('.chat-picker [data-chat-conversation="ben"][aria-pressed="true"]'), "El menú no abrió el chat privado");
   const text = document.querySelector(".chat-form textarea");
   text.value = "Hola Ben";

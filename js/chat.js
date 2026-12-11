@@ -368,7 +368,7 @@ export function installChat({ db, user, firestore, report }) {
       const choices = reactions.map(emoji => `<button type="button" data-chat-action="react" data-id="${esc(id)}" data-emoji="${emoji}" aria-pressed="${current[user.uid] === emoji}" aria-label="Reaccionar con ${emoji}">${emoji}</button>`).join("");
       const privateButton = item.senderId !== user.uid && profile
         ? `<button type="button" data-chat-action="private" data-user="${esc(item.senderId)}">Mensaje privado</button>` : "";
-      const pinControls = isAdmin && !selected && !selectedGroup
+      const pinControls = isAdmin && item.senderId === user.uid && !selected && !selectedGroup
         ? `<label>Fijar durante <select data-chat-pin-duration aria-label="Duración del mensaje fijado"><option value="hour">1 hora</option><option value="day">1 día</option><option value="week">1 semana</option></select></label><button type="button" data-chat-action="pin" data-id="${esc(id)}">Fijar mensaje</button>` : "";
       const receipt = selected && !selectedGroup && item.senderId === user.uid && item.readAt ? `<small class="chat-read">Leído</small>` : "";
       return `<article class="chat-message${item.senderId === user.uid ? " own" : ""}" data-message-id="${esc(id)}"><details class="chat-message-details" data-message-id="${esc(id)}"${openMenus.has(id) ? " open" : ""}><summary><span class="chat-avatar">${image}</span><span class="chat-message-body"><strong>${esc(name)}</strong>${date ? `<time>${esc(date)}</time>` : ""}<span class="chat-message-text">${esc(item.text)}</span>${receipt}${counts ? `<span class="chat-reaction-counts">${counts}</span>` : ""}</span></summary><div class="chat-message-actions"><div class="chat-reaction-picker"><div class="chat-reactions" aria-label="Reacciones">${choices}</div></div><div class="chat-message-secondary-actions">${privateButton}${pinControls}</div></div></details></article>`;
@@ -648,7 +648,7 @@ export function installChat({ db, user, firestore, report }) {
       if (action === "react" && message && reactions.includes(button.dataset.emoji)) {
         const value = message.reactions?.[user.uid] === button.dataset.emoji ? deleteField() : button.dataset.emoji;
         await updateDoc(doc(history.ref, button.dataset.id), new FieldPath("reactions", user.uid), value);
-      } else if (action === "pin" && isAdmin && !selected && !selectedGroup && message) {
+      } else if (action === "pin" && isAdmin && !selected && !selectedGroup && message?.senderId === user.uid) {
         const duration = pinDurations[button.closest(".chat-message-actions").querySelector("[data-chat-pin-duration]").value];
         if (!duration) throw new Error("Selecciona una duración válida.");
         await setDoc(doc(db, "liveChat", "group", "pins", button.dataset.id), {

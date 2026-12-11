@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de actualizaciones</title><link rel="stylesheet" href="../styles.css?v=40"></head>
+<body>
+<pre id="result">Ejecutando...</pre>
+<script type="module">
+import { installSiteUpdateNotice } from "../js/site-updates.js";
+
+const result = document.getElementById("result");
+const tick = () => new Promise(resolve => setTimeout(resolve, 50));
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+const originalFetch = window.fetch;
+let version = 47;
+let styleVersion = 40;
+let requests = 0;
+try {
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  window.fetch = async (url, options) => {
+    check(options.cache === "no-store", "La comprobación usa caché");
+    requests++;
+    return new Response(`<link rel="stylesheet" href="../styles.css?v=${styleVersion}"><script type="module" src="../app.js?v=${version}"><\/script>`, { status: 200 });
+  };
+  installSiteUpdateNotice(new URL("../app.js?v=47", location.href).href);
+  await tick();
+  check(requests === 1 && !document.querySelector(".site-update-notice"), "No debe avisar si la versión no cambió");
+  version = 48;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await tick();
+  check(document.querySelector(".site-update-notice button"), "No avisa al volver a primer plano con una nueva versión");
+  document.querySelector('[aria-label="Avisar más tarde"]').click();
+  check(!document.querySelector(".site-update-notice"), "No permite posponer la actualización");
+  version = 47;
+  styleVersion = 41;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await tick();
+  check(document.querySelector(".site-update-notice"), "No detecta un cambio de estilos después de posponerla");
+  result.textContent = "PASS";
+} catch (error) {
+  result.textContent = `FAIL: ${error.message}`;
+  console.error(error);
+} finally {
+  window.fetch = originalFetch;
+}
+</script>
+</body>
+</html>

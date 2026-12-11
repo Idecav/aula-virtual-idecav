@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><title>Prueba de chat</title><link rel="stylesheet" href="../styles.css?v=39"></head>
+<head><meta charset="utf-8"><title>Prueba de chat</title><link rel="stylesheet" href="../styles.css?v=40"></head>
 <body>
 <pre id="result">Ejecutando...</pre>
 <script type="module">
@@ -84,14 +84,17 @@ try {
   incomingMessage.querySelector('[data-emoji="❤️"]').click();
   await tick();
   assert(writes.some(item => item.ref === "liveChat/group/messages/z-new" && item.value === "❤️" && item.field.parts.join(".") === "reactions.ana"), "No guarda la reacción");
-  incomingMessage.querySelector("[data-chat-pin-duration]").value = "day";
+  assert(!incomingMessage.querySelector("[data-chat-action=pin]") && incomingMessage.querySelector("[data-chat-action=private]"), "El mensaje ajeno no debe permitir fijar y debe permitir abrir un privado");
+  const ownMessage = document.querySelector('.chat-message[data-message-id="id-001"]');
+  ownMessage.querySelector("summary").click();
+  ownMessage.querySelector("[data-chat-pin-duration]").value = "day";
   emit("liveChat/group/messages", [...initialMessages.slice(1), incoming], []);
-  const updatedMessage = document.querySelector(".chat-message:last-child");
+  const updatedMessage = document.querySelector('.chat-message[data-message-id="id-001"]');
   assert(updatedMessage.querySelector("details").open && updatedMessage.querySelector("[data-chat-pin-duration]").value === "day", "Una actualización cerró el menú o cambió la duración");
   updatedMessage.querySelector('[data-chat-action="pin"]').click();
   await tick();
-  const pin = writes.find(item => item.ref === "liveChat/group/pins/z-new");
-  assert(pin && pin.data.text === incoming.data().text && Math.abs(pin.data.expiresAt.toMillis() - Date.now() - 86400000) < 2000, "No fija por un día");
+  const pin = writes.find(item => item.ref === "liveChat/group/pins/id-001");
+  assert(pin && pin.data.text === "Mensaje anterior" && Math.abs(pin.data.expiresAt.toMillis() - Date.now() - 86400000) < 2000, "No fija el mensaje propio por un día");
   assert(!document.querySelector(".chat-older").hidden, "No permite cargar historial");
   document.querySelector(".chat-older").click();
   await tick();

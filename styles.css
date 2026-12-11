@@ -354,6 +354,9 @@
 
 @media(max-width:760px){.public-app-download{grid-template-columns:58px minmax(0,1fr)}.public-app-download-action{grid-column:1/-1;justify-items:stretch;width:100%}.public-app-download-action .btn{width:100%;justify-content:center;box-sizing:border-box;padding:10px 12px;gap:10px}.public-app-download-action small{text-align:center}}
 .chat-root{font-family:Arial,Helvetica,sans-serif;color:#202b4b}
+.site-update-notice{position:fixed;z-index:10001;top:12px;left:50%;transform:translateX(-50%);box-sizing:border-box;display:flex;align-items:center;gap:10px;width:max-content;max-width:calc(100vw - 24px);padding:10px 12px;border:1px solid #dce5fc;border-radius:12px;background:#fff;color:#202b4b;box-shadow:0 6px 24px #141c3747;font:600 .82rem Arial,Helvetica,sans-serif}
+.site-update-notice button{flex:none;padding:7px 10px;border:0;border-radius:7px;background:#3158d4;color:#fff;font:inherit;cursor:pointer}
+.site-update-notice button[aria-label]{padding:4px;background:transparent;color:#596781;font-size:1.2rem}
 .chat-toggle{position:fixed;right:0;top:calc(50% + 95px);z-index:9998;writing-mode:vertical-rl;display:flex;align-items:center;gap:8px;padding:15px 10px;border:0;border-radius:12px 0 0 12px;background:#1f3a99;color:#fff;font-weight:700;letter-spacing:.08em;box-shadow:-4px 4px 18px #202b754d}
 .chat-badge{writing-mode:horizontal-tb;min-width:20px;padding:3px;border-radius:12px;background:#c52e45;color:#fff;font-size:11px;text-align:center}
 .chat-panel{position:fixed;top:0;right:0;bottom:0;z-index:10000;width:min(420px,100vw);display:flex;flex-direction:column;background:#fff;box-shadow:-10px 0 40px #141c3747}
