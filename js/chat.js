@@ -11,7 +11,7 @@ export function removeChat() {
 
 export function installChat({ db, user, firestore, report }) {
   removeChat();
-  const { collection, doc, setDoc, addDoc, updateDoc, deleteDoc, deleteField, FieldPath, Timestamp, getDoc, getDocs, query, where, orderBy, endBefore, limitToLast, onSnapshot, serverTimestamp, writeBatch, runTransaction } = firestore;
+  const { collection, doc, setDoc, addDoc, updateDoc, deleteDoc, deleteField, FieldPath, Timestamp, getDoc, getDocs, getDocsFromServer, query, where, orderBy, endBefore, limitToLast, onSnapshot, serverTimestamp, writeBatch, runTransaction } = firestore;
   const root = document.createElement("div");
   root.className = "chat-root";
   root.innerHTML = `<button type="button" class="chat-toggle" aria-expanded="false" aria-controls="chat-panel">Chat <span class="chat-badge" hidden></span></button>
@@ -46,6 +46,9 @@ export function installChat({ db, user, firestore, report }) {
   const invitationsList = root.querySelector(".chat-invitations");
   const groupInvite = root.querySelector(".chat-group-invite");
   const privateState = root.querySelector(".chat-private-state");
+  const hiddenChatsRef = collection(db, "users", user.uid, "hiddenChats");
+  const hiddenChats = new Map();
+  const reopeningChats = new Set();
   const profiles = new Map();
   const messages = new Map();
   const roomStops = new Map();
@@ -68,6 +71,9 @@ export function installChat({ db, user, firestore, report }) {
   let active = true;
   let roomsReady = false;
   let groupsReady = false;
+  let hiddenReady = false;
+  let stopGroups = null;
+  let groupWatchIsAdmin = null;
   let renderedKey = null;
   let baseTitle = document.title;
   const presence = new Map();
@@ -142,7 +148,8 @@ export function installChat({ db, user, firestore, report }) {
     }
   }
   function renderPicker() {
-    const peers = new Set([...privateRooms.values()].map(room => room.members.find(id => id !== user.uid)));
+    const peers = new Set(hiddenReady ? [...privateRooms.entries()].filter(([id]) => !hiddenChats.has(id))
+      .map(([, room]) => room.members.find(id => id !== user.uid)) : []);
     if (selected) peers.add(selected);
     const tabs = [{ key: "group", html: `<button type="button" data-chat-key="group" data-unread="${!!unread.get("group")}" data-chat-conversation="" aria-pressed="${!selected && !selectedGroup}">Chat grupal${unread.get("group") ? ` (${unread.get("group")})` : ""}</button>` }];
     [...peers].filter(Boolean).forEach(id => {
@@ -192,25 +199,53 @@ export function installChat({ db, user, firestore, report }) {
     } else if (room?.state === "rejected") {
       text = canRenew(roomId(selected), room) ? "Puedes enviar una nueva solicitud." : "Solicitud rechazada. El mensaje se eliminará una semana después de enviarse.";
     }
+    if (selected && !selectedGroup) text += ` <button type="button" data-chat-action="close-private">Cerrar conversación</button>`;
     if (privateState.innerHTML !== text) privateState.innerHTML = text;
-    const blocked = !!selected && !selectedGroup && (!roomsReady || (!!room && !acceptedRoom(room) && !canRenew(roomId(selected), room)));
+    const group = workGroups.get(selectedGroup);
+    const blocked = (!!selected && !selectedGroup && (!roomsReady || (!!room && !acceptedRoom(room) && !canRenew(roomId(selected), room)))) ||
+      (!!selectedGroup && (!group || !group.members.includes(user.uid) || group.state === "deleting"));
     input.disabled = blocked;
     send.disabled = blocked || sending;
     const pendingInvites = [...invitations.entries()].filter(([, invite]) => invite.status === "pending");
     const invitationHtml = pendingInvites.map(([id, invite]) =>
       `<div>Invitación a ${esc(invite.groupName)} <button type="button" data-chat-action="accept-invite" data-id="${esc(id)}">Aceptar</button> <button type="button" data-chat-action="reject-invite" data-id="${esc(id)}">Rechazar</button></div>`).join("");
     if (invitationsList.innerHTML !== invitationHtml) invitationsList.innerHTML = invitationHtml;
-    const group = workGroups.get(selectedGroup);
-    if (group?.creatorId === user.uid) {
-      const previous = groupInvite.querySelector("select")?.value;
+    if (group) {
+      const previous = groupInvite.querySelector('[data-group-invite]')?.value;
+      const previousTransfer = groupInvite.querySelector('[data-group-transfer]')?.value;
       const options = [...profiles.entries()].filter(([id]) => !group.members.includes(id))
         .sort((a, b) => a[1].name.localeCompare(b[1].name, "es"));
-      const html = `<label>Invitar a <select aria-label="Miembro para invitar"><option value="">Selecciona un miembro</option>${options.map(([id, profile]) => `<option value="${esc(id)}">${esc(profile.name)}</option>`).join("")}</select></label> <button type="button" data-chat-action="invite-member">Invitar</button>`;
+      const members = group.members.filter(id => id !== user.uid);
+      let html = "";
+      if (group.state === "deleting") {
+        html = "El grupo se está eliminando.";
+      } else if (group.creatorId === user.uid) {
+        html = `<label>Invitar a <select data-group-invite aria-label="Miembro para invitar"><option value="">Selecciona un miembro</option>${options.map(([id, profile]) => `<option value="${esc(id)}">${esc(profile.name)}</option>`).join("")}</select></label> <button type="button" data-chat-action="invite-member">Invitar</button>`;
+        if (members.length) html += ` <label>Transferir a <select data-group-transfer aria-label="Nuevo creador"><option value="">Selecciona un miembro</option>${members.map(id => `<option value="${esc(id)}">${esc(profiles.get(id)?.name || id)}</option>`).join("")}</select></label> <button type="button" data-chat-action="leave-group">Transferir y salir</button>`;
+        else html += " Para salir de un grupo sin otros miembros, elimínalo.";
+      } else if (group.members.includes(user.uid)) {
+        html = `<button type="button" data-chat-action="leave-group">Salir del grupo</button>`;
+      } else {
+        html = "No perteneces a este grupo.";
+      }
+      if (isAdmin || group.creatorId === user.uid) html += ` <button type="button" data-chat-action="delete-group">${group.state === "deleting" ? "Continuar eliminación" : "Eliminar grupo"}</button>`;
       if (groupInvite.innerHTML !== html) {
         groupInvite.innerHTML = html;
-        if (previous) groupInvite.querySelector("select").value = previous;
+        if (previous && groupInvite.querySelector('[data-group-invite]')) groupInvite.querySelector('[data-group-invite]').value = previous;
+        if (previousTransfer && groupInvite.querySelector('[data-group-transfer]')) groupInvite.querySelector('[data-group-transfer]').value = previousTransfer;
       }
     } else groupInvite.innerHTML = "";
+  }
+  function reopenIfNew(id) {
+    const hiddenAt = hiddenChats.get(id);
+    const history = messages.get(id);
+    if (!hiddenAt || !history?.ready || reopeningChats.has(id)) return;
+    if (![...history.items.values()].some(({ data }) =>
+      data.senderId !== user.uid && data.createdAt &&
+      (data.createdAt.seconds > hiddenAt.seconds ||
+       (data.createdAt.seconds === hiddenAt.seconds && data.createdAt.nanoseconds > hiddenAt.nanoseconds)))) return;
+    reopeningChats.add(id);
+    deleteDoc(doc(hiddenChatsRef, id)).catch(showError).finally(() => reopeningChats.delete(id));
   }
   function scheduleExpiry(id, room) {
     clearTimeout(expiryTimers.get(id));
@@ -338,10 +373,50 @@ export function installChat({ db, user, firestore, report }) {
         (history.items.get(change.doc.id)?.pending || (change.doc.id === "request" && privateRooms.has(key))))
         .forEach(change => history.items.delete(change.doc.id));
       snapshot.docs.forEach(item => history.items.set(item.id, { id: item.id, data: item.data(), pending: item.metadata.hasPendingWrites }));
+      if (hiddenReady && hiddenChats.has(key)) reopenIfNew(key);
       if (selectedKey() === key) {
         renderMessages(changes.length > 0 && changes.every(change => change.type === "modified"));
         renderConversationControls();
       }
+    }, showError);
+  }
+
+  function watchGroups(admin) {
+    if (groupWatchIsAdmin === admin) return;
+    if (stopGroups) stopGroups();
+    workStops.forEach(stop => stop());
+    workStops.clear();
+    workGroups.clear();
+    groupsReady = false;
+    groupWatchIsAdmin = admin;
+    const ref = collection(db, "chatWorkGroups");
+    stopGroups = onSnapshot(admin ? ref : query(ref, where("members", "array-contains", user.uid)), { includeMetadataChanges: true }, snapshot => {
+      if (!active) return;
+      snapshot.docChanges({ includeMetadataChanges: true }).forEach(change => {
+        const id = change.doc.id;
+        const group = change.type === "removed" ? null : change.doc.data();
+        if (!group) {
+          workGroups.delete(id);
+          unread.delete(`work:${id}`);
+          if (selectedGroup === id) { selectedGroup = ""; selected = ""; }
+        } else {
+          workGroups.set(id, group);
+        }
+        const canWatch = group && group.state !== "deleting" && group.members.includes(user.uid);
+        if (!canWatch && workStops.has(id)) {
+          workStops.get(id)();
+          workStops.delete(id);
+          messages.delete(`work:${id}`);
+        } else if (canWatch && !change.doc.metadata.hasPendingWrites && !workStops.has(id)) {
+          workStops.set(id, watchMessages(`work:${id}`, collection(db, "chatWorkGroups", id, "messages"), !groupsReady));
+        }
+      });
+      groupsReady = true;
+      updateBadge();
+      renderPicker();
+      renderConversationControls();
+      renderMessages();
+      renderPins();
     }, showError);
   }
 
@@ -350,6 +425,7 @@ export function installChat({ db, user, firestore, report }) {
       if (!active || !snapshot.exists()) return;
       const profile = snapshot.data();
       isAdmin = profile.role === "admin";
+      watchGroups(isAdmin);
       if (isAdmin && presenceTimer) {
         clearInterval(presenceTimer);
         presenceTimer = null;
@@ -421,28 +497,13 @@ export function installChat({ db, user, firestore, report }) {
       renderConversationControls();
       requestAnimationFrame(markVisibleRead);
     }, showError),
-    onSnapshot(query(collection(db, "chatWorkGroups"), where("members", "array-contains", user.uid)), { includeMetadataChanges: true }, snapshot => {
+    onSnapshot(hiddenChatsRef, snapshot => {
       if (!active) return;
-      snapshot.docChanges({ includeMetadataChanges: true }).forEach(change => {
-        const id = change.doc.id;
-        if (change.type === "removed") {
-          workGroups.delete(id);
-          if (workStops.has(id)) workStops.get(id)();
-          workStops.delete(id);
-          messages.delete(`work:${id}`);
-          if (selectedGroup === id) { selectedGroup = ""; selected = ""; }
-        } else {
-          workGroups.set(id, change.doc.data());
-          if (!change.doc.metadata.hasPendingWrites && !workStops.has(id)) {
-            workStops.set(id, watchMessages(`work:${id}`, collection(db, "chatWorkGroups", id, "messages"), !groupsReady));
-          }
-        }
-      });
-      groupsReady = true;
+      hiddenChats.clear();
+      snapshot.docs.forEach(item => hiddenChats.set(item.id, item.data().hiddenAt));
+      hiddenReady = true;
+      hiddenChats.forEach((_, id) => reopenIfNew(id));
       renderPicker();
-      renderConversationControls();
-      renderMessages();
-      renderPins();
     }, showError),
     onSnapshot(query(collection(db, "chatWorkInvites"), where("recipientId", "==", user.uid)), snapshot => {
       if (!active) return;
@@ -469,6 +530,7 @@ export function installChat({ db, user, firestore, report }) {
   function chooseConversation(value) {
     selected = value;
     selectedGroup = "";
+    if (value && hiddenChats.has(roomId(value))) deleteDoc(doc(hiddenChatsRef, roomId(value))).catch(showError);
     clearUnread();
     renderPicker();
     renderMessages();
@@ -540,6 +602,10 @@ export function installChat({ db, user, firestore, report }) {
         await deleteDoc(doc(db, "liveChat", "group", "pins", button.dataset.id));
       } else if ((action === "accept-private" || action === "reject-private") && selected && !selectedGroup) {
         await updateDoc(doc(db, "liveChatPrivate", roomId(selected)), { state: action === "accept-private" ? "accepted" : "rejected" });
+      } else if (action === "close-private" && selected && !selectedGroup) {
+        const id = roomId(selected);
+        if (privateRooms.has(id)) await setDoc(doc(hiddenChatsRef, id), { hiddenAt: serverTimestamp() });
+        if (active && selectedKey() === id) chooseConversation("");
       } else if (action === "create-group") {
         const name = root.querySelector(".chat-group-name").value.trim();
         if (!name || name.length > 80) throw new Error("Escribe un nombre de grupo de hasta 80 caracteres.");
@@ -548,7 +614,7 @@ export function installChat({ db, user, firestore, report }) {
         root.querySelector(".chat-group-create").open = false;
       } else if (action === "invite-member" && selectedGroup) {
         const group = workGroups.get(selectedGroup);
-        const recipientId = groupInvite.querySelector("select").value;
+        const recipientId = groupInvite.querySelector("[data-group-invite]").value;
         if (!group || group.creatorId !== user.uid || !profiles.has(recipientId) || group.members.includes(recipientId)) {
           throw new Error("Selecciona un miembro válido para invitar.");
         }
@@ -556,6 +622,57 @@ export function installChat({ db, user, firestore, report }) {
           groupId: selectedGroup, groupName: group.name, creatorId: user.uid, recipientId, status: "pending"
         });
         status.textContent = "Invitación enviada.";
+      } else if (action === "leave-group" && selectedGroup) {
+        const id = selectedGroup;
+        const group = workGroups.get(id);
+        const successor = groupInvite.querySelector("[data-group-transfer]")?.value;
+        if (!group || !group.members.includes(user.uid) ||
+            (group.creatorId === user.uid && (!successor || !group.members.includes(successor) || successor === user.uid))) {
+          throw new Error("Selecciona un miembro válido para transferir el grupo.");
+        }
+        if (!window.confirm(group.creatorId === user.uid ? "¿Transferir la propiedad y salir del grupo?" : "¿Salir del grupo?")) return;
+        await runTransaction(db, async transaction => {
+          const ref = doc(db, "chatWorkGroups", id);
+          const snapshot = await transaction.get(ref);
+          if (!snapshot.exists()) throw new Error("El grupo ya no está disponible.");
+          const current = snapshot.data();
+          if (current.state === "deleting" || !current.members.includes(user.uid) ||
+              (current.creatorId === user.uid && (!successor || !current.members.includes(successor) || successor === user.uid))) {
+            throw new Error("El grupo cambió. Vuelve a seleccionar un miembro.");
+          }
+          const update = { members: current.members.filter(member => member !== user.uid) };
+          if (current.creatorId === user.uid) update.creatorId = successor;
+          transaction.update(ref, update);
+        });
+      } else if (action === "delete-group" && selectedGroup) {
+        const id = selectedGroup;
+        const group = workGroups.get(id);
+        if (!group || (!isAdmin && group.creatorId !== user.uid)) throw new Error("No puedes eliminar este grupo.");
+        if (!window.confirm("Se eliminarán el grupo y todos sus mensajes e invitaciones para todos. ¿Continuar?")) return;
+        const ref = doc(db, "chatWorkGroups", id);
+        await runTransaction(db, async transaction => {
+          const snapshot = await transaction.get(ref);
+          if (!snapshot.exists()) throw new Error("El grupo ya no está disponible.");
+          if (snapshot.data().state !== "deleting") transaction.update(ref, { state: "deleting" });
+        });
+        const groupMessages = collection(db, "chatWorkGroups", id, "messages");
+        let page;
+        do {
+          page = await getDocsFromServer(query(groupMessages, orderBy("createdAt"), limitToLast(100)));
+          if (!page.empty) {
+            const batch = writeBatch(db);
+            page.docs.forEach(item => batch.delete(item.ref));
+            await batch.commit();
+          }
+        } while (!page.empty);
+        const groupInvites = await getDocsFromServer(query(collection(db, "chatWorkInvites"), where("groupId", "==", id)));
+        for (let offset = 0; offset < groupInvites.docs.length; offset += 400) {
+          const batch = writeBatch(db);
+          groupInvites.docs.slice(offset, offset + 400).forEach(item => batch.delete(item.ref));
+          await batch.commit();
+        }
+        await deleteDoc(ref);
+        if (active) status.textContent = "Grupo y mensajes eliminados.";
       } else if ((action === "accept-invite" || action === "reject-invite") && invitations.has(button.dataset.id)) {
         const invite = invitations.get(button.dataset.id);
         const inviteRef = doc(db, "chatWorkInvites", button.dataset.id);
@@ -570,6 +687,7 @@ export function installChat({ db, user, firestore, report }) {
       }
     } catch (error) {
       showError(error);
+      if (action === "delete-group" && active) status.textContent = "No se completó la eliminación. Selecciona el grupo y vuelve a intentarlo.";
     } finally {
       button.disabled = false;
     }
@@ -627,6 +745,7 @@ export function installChat({ db, user, firestore, report }) {
   disposeChat = () => {
     active = false;
     stops.forEach(stop => stop());
+    if (stopGroups) stopGroups();
     roomStops.forEach(stop => stop());
     workStops.forEach(stop => stop());
     expiryTimers.forEach(timer => clearTimeout(timer));

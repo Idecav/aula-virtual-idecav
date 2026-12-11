@@ -47,6 +47,7 @@ try {
   await firestore.setDoc(firestore.doc(cata, "chatProfiles", "cata"), { name: "Cata Rojas", photoUrl: "" });
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
   window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 0);
+  window.confirm = () => true;
   installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
   await waitFor(() => document.querySelector(".chat-status").textContent.startsWith("Elige"), "No se conectó el chat");
   await new Promise(resolve => setTimeout(resolve, 500));
@@ -150,6 +151,31 @@ try {
   await waitFor(() => document.title.startsWith("(1) "), "No se notificó la respuesta privada");
   document.querySelector('.chat-picker [data-chat-conversation="ben"]').click();
   check(!document.title.startsWith("(1) "), "No se limpió el aviso privado");
+  document.querySelector('[data-chat-action="close-private"]').click();
+  await waitFor(() => !document.querySelector('.chat-picker [data-chat-conversation="ben"]'), "No se ocultó la conversación privada");
+  check((await firestore.getDoc(firestore.doc(ana, "users", "ana", "hiddenChats", "ana_ben"))).exists(), "No se guardó el cierre privado");
+  denied = false;
+  try { await firestore.getDoc(firestore.doc(ben, "users", "ana", "hiddenChats", "ana_ben")); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Otro usuario pudo leer los cierres privados");
+  removeChat();
+  installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
+  await waitFor(() => document.querySelector(".chat-status").textContent.startsWith("Elige"), "No se restableció el chat oculto");
+  await new Promise(resolve => setTimeout(resolve, 500));
+  check(!document.querySelector('.chat-picker [data-chat-conversation="ben"]'), "El privado cerrado reapareció al recargar");
+  await firestore.addDoc(firestore.collection(ben, "liveChatPrivate", "ana_ben", "messages"), { senderId: "ben", text: "Reabrir", createdAt: firestore.serverTimestamp() });
+  await waitFor(() => document.querySelector('.chat-picker [data-chat-conversation="ben"]'), "Un mensaje nuevo no reabrió el privado");
+  check((await firestore.getDoc(firestore.doc(ben, "liveChatPrivate", "ana_ben", "messages", privateMessage.id))).exists(), "Cerrar el privado eliminó mensajes");
+  document.querySelector(".chat-toggle").click();
+  document.querySelector('.chat-picker [data-chat-conversation="ben"]').click();
+  document.querySelector('[data-chat-action="close-private"]').click();
+  await waitFor(() => !document.querySelector('.chat-picker [data-chat-conversation="ben"]'), "No se volvió a ocultar el privado");
+  removeChat();
+  await firestore.addDoc(firestore.collection(ben, "liveChatPrivate", "ana_ben", "messages"), { senderId: "ben", text: "Mientras no estaba", createdAt: firestore.serverTimestamp() });
+  installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
+  await waitFor(() => document.querySelector('.chat-picker [data-chat-conversation="ben"]'), "Un mensaje recibido fuera de línea no reabrió el privado");
+  document.querySelector(".chat-toggle").click();
+  document.querySelector('.chat-picker [data-chat-conversation="ben"]').click();
   document.querySelector('.chat-picker [data-chat-conversation=""]').click();
   const firstPrivate = firestore.writeBatch(cata);
   firstPrivate.set(firestore.doc(cata, "liveChatPrivate", "ana_cata"), { members: ["ana", "cata"], state: "pending", initiatorId: "cata", createdAt: firestore.serverTimestamp() });
@@ -232,6 +258,71 @@ try {
   try { await firestore.getDocs(firestore.collection(zed, "chatWorkGroups", groupId, "messages")); }
   catch (error) { denied = error.code === "permission-denied"; }
   check(denied, "Un tercero pudo leer mensajes del grupo");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(cata, "chatWorkGroups", groupId), { members: ["ana", "cata"] }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un miembro pudo expulsar a otro");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(cata, "chatWorkGroups", groupId), { members: ["ben", "ben"] }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió sustituir a otro miembro al salir");
+  await waitFor(() => document.querySelector(`[data-chat-group="${groupId}"]`), "El grupo no volvió después del intento rechazado");
+  document.querySelector(`[data-chat-group="${groupId}"]`).click();
+  document.querySelector('[data-chat-action="leave-group"]').click();
+  await waitFor(() => !document.querySelector(`[data-chat-group="${groupId}"]`), "La integrante no pudo salir del grupo");
+  await firestore.setDoc(cataInvite, invitation);
+  await waitFor(() => document.querySelector('[data-chat-action="accept-invite"]'), "No se pudo reinvitar a quien salió");
+  document.querySelector('[data-chat-action="accept-invite"]').click();
+  await waitFor(() => document.querySelector(`[data-chat-group="${groupId}"]`), "La integrante reinvitada no pudo volver");
+  removeChat();
+  installChat({ db: ana, user: testUser("ana"), firestore, report: error => errors.push(error.message) });
+  await waitFor(() => document.querySelector(`[data-chat-group="${groupId}"]`), "El creador no encuentra su grupo");
+  document.querySelector(".chat-toggle").click();
+  document.querySelector(`[data-chat-group="${groupId}"]`).click();
+  document.querySelector("[data-group-transfer]").value = "ben";
+  document.querySelector('[data-chat-action="leave-group"]').click();
+  await waitFor(() => document.querySelector(".chat-group-invite").textContent.includes("No perteneces"), "El creador no pudo transferir y salir");
+  const transferred = await firestore.getDoc(firestore.doc(ben, "chatWorkGroups", groupId));
+  check(transferred.data().creatorId === "ben" && !transferred.data().members.includes("ana"), "La transferencia no quedó guardada");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(cata, "chatWorkGroups", groupId), { creatorId: "cata" }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un miembro pudo apropiarse del grupo");
+  denied = false;
+  try { await firestore.deleteDoc(firestore.doc(cata, "chatWorkGroups", groupId)); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un miembro pudo eliminar el grupo");
+  document.querySelector('[data-chat-action="delete-group"]').click();
+  await waitFor(() => !document.querySelector(`[data-chat-group="${groupId}"]`), "El administrador no pudo eliminar el grupo");
+  for (const path of [`chatWorkGroups/${groupId}`, `chatWorkInvites/${groupId}_ben`, `chatWorkInvites/${groupId}_cata`]) {
+    const response = await fetch(`${root}/${path}`, { headers: { Authorization: "Bearer owner" } });
+    check(response.status === 404, `No se eliminó ${path}`);
+  }
+  const remainingMessages = await fetch(`${root}/chatWorkGroups/${groupId}/messages`, { headers: { Authorization: "Bearer owner" } });
+  check(!((await remainingMessages.json()).documents?.length), "No se eliminaron los mensajes del grupo");
+  const owned = await firestore.addDoc(firestore.collection(ben, "chatWorkGroups"), {
+    name: "Grupo propio", creatorId: "ben", members: ["ben"], createdAt: firestore.serverTimestamp()
+  });
+  await firestore.addDoc(firestore.collection(ben, "chatWorkGroups", owned.id, "messages"), {
+    senderId: "ben", text: "Mensaje para borrar", createdAt: firestore.serverTimestamp()
+  });
+  await firestore.setDoc(firestore.doc(ben, "chatWorkInvites", `${owned.id}_cata`), {
+    groupId: owned.id, groupName: "Grupo propio", creatorId: "ben", recipientId: "cata", status: "pending"
+  });
+  await firestore.updateDoc(owned, { state: "deleting" });
+  denied = false;
+  try { await firestore.addDoc(firestore.collection(ben, "chatWorkGroups", owned.id, "messages"), { senderId: "ben", text: "Tarde", createdAt: firestore.serverTimestamp() }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió escribir en un grupo en eliminación");
+  removeChat();
+  installChat({ db: ben, user: testUser("ben"), firestore, report: error => errors.push(error.message) });
+  await waitFor(() => document.querySelector(`[data-chat-group="${owned.id}"]`), "El creador no encuentra el grupo en eliminación");
+  document.querySelector(".chat-toggle").click();
+  document.querySelector(`[data-chat-group="${owned.id}"]`).click();
+  document.querySelector('[data-chat-action="delete-group"]').click();
+  await waitFor(() => !document.querySelector(`[data-chat-group="${owned.id}"]`), "El creador no pudo continuar la eliminación");
+  const removedInvite = await fetch(`${root}/chatWorkInvites/${owned.id}_cata`, { headers: { Authorization: "Bearer owner" } });
+  check(removedInvite.status === 404, "El creador no eliminó las invitaciones");
   const readingMessage = await firestore.addDoc(firestore.collection(ana, "liveChatPrivate", "ana_ben", "messages"), {
     senderId: "ana", text: "Lectura visible", createdAt: firestore.serverTimestamp()
   });
