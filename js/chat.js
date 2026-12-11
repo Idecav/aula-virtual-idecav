@@ -16,14 +16,24 @@ export function installChat({ db, user, firestore, report }) {
   root.className = "chat-root";
   root.innerHTML = `<button type="button" class="chat-toggle" aria-expanded="false" aria-controls="chat-panel">Chat <span class="chat-badge" hidden></span></button>
     <aside id="chat-panel" class="chat-panel" aria-label="Chat en vivo" hidden>
-      <header class="chat-head"><strong>Chat en vivo</strong><button type="button" data-chat="close" aria-label="Cerrar chat">×</button></header>
+      <header class="chat-head">
+        <strong>Chat en vivo</strong>
+        <div class="chat-head-actions">
+          <details class="chat-settings">
+            <summary aria-label="Configuración del chat">⚙</summary>
+            <div class="chat-settings-menu">
+              <details class="chat-group-create"><summary>Crear grupo de trabajo</summary><div class="chat-setting-row"><label>Nombre del grupo <input class="chat-group-name" maxlength="80" placeholder="Nombre del grupo"></label><button type="button" data-chat-action="create-group">Crear grupo</button></div></details>
+              <section class="chat-group-invite" aria-label="Configuración del grupo"></section>
+            </div>
+          </details>
+          <button type="button" data-chat="close" aria-label="Cerrar chat">×</button>
+        </div>
+      </header>
       <nav class="chat-picker" aria-label="Conversaciones"></nav>
       <div class="chat-online" aria-label="Miembros en línea"></div>
-      <details class="chat-group-create"><summary>Crear grupo de trabajo</summary><label>Nombre del grupo <input class="chat-group-name" maxlength="80"></label><button type="button" data-chat-action="create-group">Crear grupo</button></details>
       <section class="chat-invitations" aria-label="Invitaciones a grupos"></section>
-      <section class="chat-group-invite" aria-label="Invitar a un grupo"></section>
       <section class="chat-private-state" aria-live="polite"></section>
-      <p class="chat-status" role="status">Conectando al chat...</p>
+      <p class="chat-status" role="status"></p>
       <section class="chat-pins" aria-label="Mensajes fijados" hidden></section>
       <button type="button" class="chat-older" hidden>Cargar mensajes anteriores</button>
       <div class="chat-messages" role="log" aria-label="Mensajes" aria-live="polite"></div>
@@ -45,6 +55,8 @@ export function installChat({ db, user, firestore, report }) {
   const loginNotice = root.querySelector(".chat-login-notice");
   const invitationsList = root.querySelector(".chat-invitations");
   const groupInvite = root.querySelector(".chat-group-invite");
+  const groupCreate = root.querySelector(".chat-group-create");
+  const chatSettings = root.querySelector(".chat-settings");
   const privateState = root.querySelector(".chat-private-state");
   const hiddenChatsRef = collection(db, "users", user.uid, "hiddenChats");
   const hiddenChats = new Map();
@@ -157,7 +169,10 @@ export function installChat({ db, user, firestore, report }) {
         const name = profile?.name || "Miembro";
         const image = profile?.photoUrl ? `<img src="${esc(profile.photoUrl)}" alt="">` : esc(name.charAt(0).toUpperCase());
         const count = unread.get(roomId(id)) || 0;
-        tabs.push({ key: roomId(id), html: `<button type="button" class="chat-person-tab" data-chat-key="${esc(roomId(id))}" data-unread="${!!count}" data-chat-conversation="${esc(id)}" aria-pressed="${!selectedGroup && selected === id}" title="${esc(name)}" aria-label="Chat privado con ${esc(name)}${count ? `, ${count} mensajes nuevos` : ""}"><span class="chat-person-photo">${image}</span>${count ? `<span class="chat-person-unread">${count > 99 ? "99+" : count}</span>` : ""}</button>` });
+        const closeButton = selected === id
+          ? `<button type="button" class="chat-close-private" data-chat-action="close-private" aria-label="Cerrar conversación con ${esc(name)}" title="Cerrar conversación">×</button>`
+          : "";
+        tabs.push({ key: roomId(id), html: `<span class="chat-person-tab-wrap${!selectedGroup && selected === id ? " is-active" : ""}"><button type="button" class="chat-person-tab" data-chat-key="${esc(roomId(id))}" data-unread="${!!count}" data-chat-conversation="${esc(id)}" aria-pressed="${!selectedGroup && selected === id}" title="${esc(name)}" aria-label="Chat privado con ${esc(name)}${count ? `, ${count} mensajes nuevos` : ""}"><span class="chat-person-photo">${image}</span>${count ? `<span class="chat-person-unread">${count > 99 ? "99+" : count}</span>` : ""}</button>${closeButton}</span>` });
       });
     workGroups.forEach((group, id) => {
       const key = `work:${id}`;
@@ -199,7 +214,6 @@ export function installChat({ db, user, firestore, report }) {
     } else if (room?.state === "rejected") {
       text = canRenew(roomId(selected), room) ? "Puedes enviar una nueva solicitud." : "Solicitud rechazada. El mensaje se eliminará una semana después de enviarse.";
     }
-    if (selected && !selectedGroup) text += ` <button type="button" data-chat-action="close-private">Cerrar conversación</button>`;
     if (privateState.innerHTML !== text) privateState.innerHTML = text;
     const group = workGroups.get(selectedGroup);
     const blocked = (!!selected && !selectedGroup && (!roomsReady || (!!room && !acceptedRoom(room) && !canRenew(roomId(selected), room)))) ||
@@ -210,9 +224,11 @@ export function installChat({ db, user, firestore, report }) {
     const invitationHtml = pendingInvites.map(([id, invite]) =>
       `<div>Invitación a ${esc(invite.groupName)} <button type="button" data-chat-action="accept-invite" data-id="${esc(id)}">Aceptar</button> <button type="button" data-chat-action="reject-invite" data-id="${esc(id)}">Rechazar</button></div>`).join("");
     if (invitationsList.innerHTML !== invitationHtml) invitationsList.innerHTML = invitationHtml;
+    groupCreate.hidden = !!selected || !!selectedGroup;
     if (group) {
       const previous = groupInvite.querySelector('[data-group-invite]')?.value;
       const previousTransfer = groupInvite.querySelector('[data-group-transfer]')?.value;
+      const previousRemove = groupInvite.querySelector('[data-group-remove]')?.value;
       const options = [...profiles.entries()].filter(([id]) => !group.members.includes(id))
         .sort((a, b) => a[1].name.localeCompare(b[1].name, "es"));
       const members = group.members.filter(id => id !== user.uid);
@@ -220,21 +236,37 @@ export function installChat({ db, user, firestore, report }) {
       if (group.state === "deleting") {
         html = "El grupo se está eliminando.";
       } else if (group.creatorId === user.uid) {
-        html = `<label>Invitar a <select data-group-invite aria-label="Miembro para invitar"><option value="">Selecciona un miembro</option>${options.map(([id, profile]) => `<option value="${esc(id)}">${esc(profile.name)}</option>`).join("")}</select></label> <button type="button" data-chat-action="invite-member">Invitar</button>`;
-        if (members.length) html += ` <label>Transferir a <select data-group-transfer aria-label="Nuevo creador"><option value="">Selecciona un miembro</option>${members.map(id => `<option value="${esc(id)}">${esc(profiles.get(id)?.name || id)}</option>`).join("")}</select></label> <button type="button" data-chat-action="leave-group">Transferir y salir</button>`;
-        else html += " Para salir de un grupo sin otros miembros, elimínalo.";
+        html = `<strong>Administrar grupo</strong>
+          <div class="chat-setting-row"><label>Nombre del grupo <input class="chat-group-edit-name" maxlength="80" value="${esc(group.name)}"></label>
+          <button type="button" data-chat-action="edit-group-name">Guardar</button></div>
+          <div class="chat-setting-row"><label>Invitar miembro <select data-group-invite aria-label="Miembro para invitar"><option value="">Selecciona un miembro</option>${options.map(([id, profile]) => `<option value="${esc(id)}">${esc(profile.name)}</option>`).join("")}</select></label>
+          <button type="button" data-chat-action="invite-member">Invitar</button></div>`;
+        if (members.length) {
+          html += `<div class="chat-setting-row"><label>Eliminar miembro <select data-group-remove aria-label="Miembro para eliminar"><option value="">Selecciona un miembro</option>${members.map(id => `<option value="${esc(id)}">${esc(profiles.get(id)?.name || id)}</option>`).join("")}</select></label>
+            <button type="button" class="chat-setting-danger" data-chat-action="remove-member">Eliminar</button></div>`;
+        }
+        if (members.length) html += ` <div class="chat-setting-row"><label>Transferir a <select data-group-transfer aria-label="Nuevo creador"><option value="">Selecciona un miembro</option>${members.map(id => `<option value="${esc(id)}">${esc(profiles.get(id)?.name || id)}</option>`).join("")}</select></label> <button type="button" data-chat-action="leave-group">Transferir y salir</button></div>`;
+        else html += `<p class="chat-setting-note">Para salir de un grupo sin otros miembros, elimínalo.</p>`;
+      } else if (isAdmin) {
+        html = `<strong>Administrar grupo</strong>
+          <div class="chat-setting-row"><label>Nombre del grupo <input class="chat-group-edit-name" maxlength="80" value="${esc(group.name)}"></label>
+          <button type="button" data-chat-action="edit-group-name">Guardar</button></div>
+          ${members.length ? `<div class="chat-setting-row"><label>Eliminar miembro <select data-group-remove aria-label="Miembro para eliminar"><option value="">Selecciona un miembro</option>${members.map(id => `<option value="${esc(id)}">${esc(profiles.get(id)?.name || id)}</option>`).join("")}</select></label><button type="button" class="chat-setting-danger" data-chat-action="remove-member">Eliminar</button></div>` : ""}`;
       } else if (group.members.includes(user.uid)) {
         html = `<button type="button" data-chat-action="leave-group">Salir del grupo</button>`;
       } else {
         html = "No perteneces a este grupo.";
       }
-      if (isAdmin || group.creatorId === user.uid) html += ` <button type="button" data-chat-action="delete-group">${group.state === "deleting" ? "Continuar eliminación" : "Eliminar grupo"}</button>`;
+      if (isAdmin || group.creatorId === user.uid) html += ` <div class="chat-setting-footer"><button type="button" class="chat-setting-danger" data-chat-action="delete-group">${group.state === "deleting" ? "Continuar eliminación" : "Eliminar grupo"}</button></div>`;
       if (groupInvite.innerHTML !== html) {
         groupInvite.innerHTML = html;
         if (previous && groupInvite.querySelector('[data-group-invite]')) groupInvite.querySelector('[data-group-invite]').value = previous;
         if (previousTransfer && groupInvite.querySelector('[data-group-transfer]')) groupInvite.querySelector('[data-group-transfer]').value = previousTransfer;
+        if (previousRemove && groupInvite.querySelector('[data-group-remove]')) groupInvite.querySelector('[data-group-remove]').value = previousRemove;
       }
-    } else groupInvite.innerHTML = "";
+    } else {
+      groupInvite.innerHTML = "";
+    }
   }
   function reopenIfNew(id) {
     const hiddenAt = hiddenChats.get(id);
@@ -311,6 +343,8 @@ export function installChat({ db, user, firestore, report }) {
       });
     }
     renderedKey = key;
+    const privateRoom = selected && !selectedGroup ? privateRooms.get(roomId(selected)) : null;
+    messageList.classList.toggle("chat-private-pending", privateRoom?.state === "pending");
     const history = messages.get(key);
     const items = history ? [...history.items.values()].sort((a, b) =>
       (a.data.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER) - (b.data.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER) ||
@@ -337,7 +371,7 @@ export function installChat({ db, user, firestore, report }) {
       const pinControls = isAdmin && !selected && !selectedGroup
         ? `<label>Fijar durante <select data-chat-pin-duration aria-label="Duración del mensaje fijado"><option value="hour">1 hora</option><option value="day">1 día</option><option value="week">1 semana</option></select></label><button type="button" data-chat-action="pin" data-id="${esc(id)}">Fijar mensaje</button>` : "";
       const receipt = selected && !selectedGroup && item.senderId === user.uid && item.readAt ? `<small class="chat-read">Leído</small>` : "";
-      return `<article class="chat-message${item.senderId === user.uid ? " own" : ""}" data-message-id="${esc(id)}"><details class="chat-message-details" data-message-id="${esc(id)}"${openMenus.has(id) ? " open" : ""}><summary><span class="chat-avatar">${image}</span><span class="chat-message-body"><strong>${esc(name)}</strong>${date ? `<time>${esc(date)}</time>` : ""}<span class="chat-message-text">${esc(item.text)}</span>${receipt}${counts ? `<span class="chat-reaction-counts">${counts}</span>` : ""}</span></summary><div class="chat-message-actions">${privateButton}<span>Reaccionar</span><div class="chat-reactions">${choices}</div>${pinControls}</div></details></article>`;
+      return `<article class="chat-message${item.senderId === user.uid ? " own" : ""}" data-message-id="${esc(id)}"><details class="chat-message-details" data-message-id="${esc(id)}"${openMenus.has(id) ? " open" : ""}><summary><span class="chat-avatar">${image}</span><span class="chat-message-body"><strong>${esc(name)}</strong>${date ? `<time>${esc(date)}</time>` : ""}<span class="chat-message-text">${esc(item.text)}</span>${receipt}${counts ? `<span class="chat-reaction-counts">${counts}</span>` : ""}</span></summary><div class="chat-message-actions"><div class="chat-reaction-picker"><div class="chat-reactions" aria-label="Reacciones">${choices}</div></div><div class="chat-message-secondary-actions">${privateButton}${pinControls}</div></div></details></article>`;
     }).join("") : `<p class="chat-empty">Todavía no hay mensajes en esta conversación.</p>`;
     messageList.querySelectorAll("details[open]").forEach(details => {
       const duration = details.querySelector("[data-chat-pin-duration]");
@@ -464,7 +498,6 @@ export function installChat({ db, user, firestore, report }) {
       renderMessages();
       renderPins();
       renderConversationControls();
-      status.textContent = "Elige el chat grupal o un miembro para conversar.";
     }, showError),
     watchMessages("group", collection(db, "liveChat", "group", "messages"), true),
     onSnapshot(query(collection(db, "liveChat", "group", "pins"), where("expiresAt", ">", Timestamp.now())), snapshot => {
@@ -574,6 +607,29 @@ export function installChat({ db, user, firestore, report }) {
   const visibilityHandler = () => { clearUnread(); renderPicker(); requestAnimationFrame(markVisibleRead); };
   document.addEventListener("visibilitychange", visibilityHandler);
   messageList.addEventListener("scroll", markVisibleRead);
+  let reactionPressTimer = null;
+  messageList.addEventListener("pointerdown", event => {
+    if (event.pointerType === "mouse") return;
+    const target = event.target.closest(".chat-avatar, .chat-message-body strong, .chat-message-text");
+    if (!target) return;
+    const details = target.closest(".chat-message-details");
+    reactionPressTimer = window.setTimeout(() => {
+      if (details) details.open = true;
+      if (navigator.vibrate) navigator.vibrate(35);
+      reactionPressTimer = null;
+    }, 450);
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(type =>
+    messageList.addEventListener(type, () => {
+      if (reactionPressTimer) window.clearTimeout(reactionPressTimer);
+      reactionPressTimer = null;
+    }));
+  messageList.addEventListener("contextmenu", event => {
+    const target = event.target.closest(".chat-avatar, .chat-message-body strong, .chat-message-text");
+    if (!target) return;
+    event.preventDefault();
+    target.closest(".chat-message-details").open = true;
+  });
   root.addEventListener("click", async event => {
     const button = event.target.closest("[data-chat-action]");
     if (!button || !active) return;
@@ -612,6 +668,32 @@ export function installChat({ db, user, firestore, report }) {
         await addDoc(collection(db, "chatWorkGroups"), { name, creatorId: user.uid, members: [user.uid], createdAt: serverTimestamp() });
         root.querySelector(".chat-group-name").value = "";
         root.querySelector(".chat-group-create").open = false;
+        chatSettings.open = false;
+      } else if (action === "edit-group-name" && selectedGroup) {
+        const group = workGroups.get(selectedGroup);
+        const name = groupInvite.querySelector(".chat-group-edit-name")?.value.trim();
+        if (!group || (!isAdmin && group.creatorId !== user.uid)) throw new Error("No puedes editar este grupo.");
+        if (!name || name.length > 80) throw new Error("Escribe un nombre de hasta 80 caracteres.");
+        if (!window.confirm("¿Cambiar el nombre del grupo?")) return;
+        await updateDoc(doc(db, "chatWorkGroups", selectedGroup), { name });
+        status.textContent = "Nombre del grupo actualizado.";
+      } else if (action === "remove-member" && selectedGroup) {
+        const group = workGroups.get(selectedGroup);
+        const memberId = groupInvite.querySelector("[data-group-remove]")?.value;
+        if (!group || (!isAdmin && group.creatorId !== user.uid) || !memberId ||
+            memberId === user.uid || !group.members.includes(memberId)) {
+          throw new Error("Selecciona un miembro válido para eliminar.");
+        }
+        if (!window.confirm("¿Eliminar a este miembro del grupo?")) return;
+        await runTransaction(db, async transaction => {
+          const ref = doc(db, "chatWorkGroups", selectedGroup);
+          const snapshot = await transaction.get(ref);
+          if (!snapshot.exists()) throw new Error("El grupo ya no está disponible.");
+          const current = snapshot.data();
+          if (current.state === "deleting" || !current.members.includes(memberId)) throw new Error("El miembro ya no pertenece al grupo.");
+          transaction.update(ref, { members: current.members.filter(member => member !== memberId) });
+        });
+        status.textContent = "Miembro eliminado del grupo.";
       } else if (action === "invite-member" && selectedGroup) {
         const group = workGroups.get(selectedGroup);
         const recipientId = groupInvite.querySelector("[data-group-invite]").value;

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><title>Prueba de chat</title><link rel="stylesheet" href="../styles.css?v=36"></head>
+<head><meta charset="utf-8"><title>Prueba de chat</title><link rel="stylesheet" href="../styles.css?v=39"></head>
 <body>
 <pre id="result">Ejecutando...</pre>
 <script type="module">
@@ -77,7 +77,10 @@ try {
   assert(document.querySelector(".chat-message:last-child .chat-avatar img").getAttribute("src") === other.photoUrl, "No muestra foto");
   assert(!document.querySelector(".chat-message-text img"), "El mensaje no se escapó");
   const incomingMessage = document.querySelector(".chat-message:last-child");
+  assert(document.querySelector(".chat-settings summary"), "No muestra el botón de configuración");
+  assert(parseFloat(getComputedStyle(document.querySelector(".chat-head")).width) >= 400, "El encabezado azul no restauró su ancho");
   incomingMessage.querySelector("summary").click();
+  assert(getComputedStyle(document.querySelector(".chat-reactions")).flexWrap === "nowrap", "Las reacciones no quedaron horizontales");
   incomingMessage.querySelector('[data-emoji="❤️"]').click();
   await tick();
   assert(writes.some(item => item.ref === "liveChat/group/messages/z-new" && item.value === "❤️" && item.field.parts.join(".") === "reactions.ana"), "No guarda la reacción");
@@ -120,23 +123,49 @@ try {
   document.querySelector('.chat-picker [data-chat-conversation=""]').click();
   const picker = document.querySelector(".chat-picker");
   const privateTab = picker.querySelector('[data-chat-conversation="ben"]');
+  assert(privateTab.getBoundingClientRect().left < picker.firstElementChild.getBoundingClientRect().right, "El romboide privado está separado del chat grupal");
   picker.getBoundingClientRect = () => ({ left: 0, right: 100 });
   privateTab.getBoundingClientRect = () => ({ left: 200, right: 240 });
   const privateIncoming = makeDoc("private-new", { senderId: "ben", text: "Mensaje nuevo", createdAt: null });
   emit("liveChatPrivate/ana_ben/messages", [privateIncoming]);
-  assert(picker.firstElementChild.dataset.chatKey === "ana_ben", "No adelanta la conversación fuera de vista");
-  assert(picker.firstElementChild.dataset.unread === "true", "No marca la pestaña con mensajes pendientes");
-  assert(getComputedStyle(picker.firstElementChild, "::before").animationName === "chat-unread-background" || matchMedia("(prefers-reduced-motion: reduce)").matches, "No anima la pestaña con mensajes pendientes");
-  picker.firstElementChild.click();
+  const promotedPrivate = picker.firstElementChild.matches("[data-chat-key]")
+    ? picker.firstElementChild
+    : picker.firstElementChild.querySelector("[data-chat-key]");
+  assert(promotedPrivate.dataset.chatKey === "ana_ben", "No adelanta la conversación fuera de vista");
+  assert(promotedPrivate.dataset.unread === "true", "No marca la pestaña con mensajes pendientes");
+  assert(getComputedStyle(promotedPrivate, "::before").animationName === "chat-unread-background" || matchMedia("(prefers-reduced-motion: reduce)").matches, "No anima la pestaña con mensajes pendientes");
+  promotedPrivate.click();
+  await tick();
+  const closePrivate = picker.querySelector(".chat-close-private");
+  assert(closePrivate, "No muestra el círculo de cerrar conversación");
+  const closeStyle = getComputedStyle(closePrivate);
+  assert(closeStyle.backgroundColor === "rgb(49, 88, 212)" && closeStyle.color === "rgb(255, 255, 255)" && closeStyle.borderTopColor === "rgb(255, 255, 255)", "El cierre privado no es azul con borde y X blancos");
+  assert(closePrivate.getBoundingClientRect().bottom > closePrivate.parentElement.getBoundingClientRect().bottom, "El cierre privado no sobresale del romboide");
   assert(picker.querySelector('[data-chat-conversation="ben"]').dataset.unread === "false", "No detiene el aviso al leer");
   emit("chatWorkGroups", [makeDoc("team", { name: "Estudio", creatorId: "ben", members: ["ana", "ben"] })]);
   await tick();
+  picker.querySelector('[data-chat-group="team"]').click();
+  await tick();
+  assert(document.querySelector('[data-chat-action="edit-group-name"]'), "No aparece editar nombre del grupo");
+  assert(document.querySelector('[data-chat-action="remove-member"]'), "No aparece eliminar miembro");
+  assert(document.querySelector('[data-chat-action="delete-group"]'), "No aparece eliminar grupo");
+  assert(document.querySelector('[data-chat-action="invite-member"]') === null, "El usuario no creador no debe mostrar invitar miembro");
+  document.querySelector(".chat-settings summary").click();
+  assert(document.querySelector(".chat-settings").open, "No abre el menú de configuración");
+  const settingButton = document.querySelector('[data-chat-action="edit-group-name"]');
+  assert(getComputedStyle(settingButton).fontSize !== getComputedStyle(document.querySelector('[data-chat="close"]')).fontSize, "Los botones de administración heredan el estilo del cierre del chat");
+  assert([...picker.children].slice(1).every(tab => parseFloat(getComputedStyle(tab).marginLeft) === -9), "Los romboides no están unidos");
+  picker.querySelector('[data-chat-conversation=""]').click();
   picker.querySelector('[data-chat-group="team"]').getBoundingClientRect = () => ({ left: 200, right: 260 });
   const groupIncoming = makeDoc("work-new", { senderId: "ben", text: "Mensaje de grupo", createdAt: null });
   emit("chatWorkGroups/team/messages", [groupIncoming]);
   assert(picker.firstElementChild.dataset.chatKey === "work:team" && picker.firstElementChild.dataset.unread === "true", "No destaca y adelanta el grupo fuera de vista");
   picker.firstElementChild.click();
   assert(picker.firstElementChild.dataset.unread === "false", "No detiene el aviso del grupo al abrirlo");
+  picker.querySelector('[data-chat-conversation="ben"]').click();
+  picker.querySelector(".chat-close-private").click();
+  await tick();
+  assert(writes.some(item => item.ref === "users/ana/hiddenChats/ana_ben"), "El botón circular no cierra la conversación privada");
   await new Promise(resolve => setTimeout(resolve, 5100));
   assert(!document.querySelector(".chat-login-notice").textContent, "El aviso no desaparece o mostró el inicio del administrador");
   removeChat();

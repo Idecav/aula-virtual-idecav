@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><title>Prueba de integración del chat</title><link rel="stylesheet" href="../styles.css?v=36"></head>
+<head><meta charset="utf-8"><title>Prueba de integración del chat</title><link rel="stylesheet" href="../styles.css?v=39"></head>
 <body><pre id="result">Ejecutando en el emulador aislado...</pre>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
@@ -49,7 +49,7 @@ try {
   window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 0);
   window.confirm = () => true;
   installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
-  await waitFor(() => document.querySelector(".chat-status").textContent.startsWith("Elige"), "No se conectó el chat");
+  await waitFor(() => document.querySelector('.chat-picker [data-chat-conversation=""]'), "No se conectó el chat");
   await new Promise(resolve => setTimeout(resolve, 500));
   const presence = { role: "student", loginAt: firestore.Timestamp.fromMillis(authTime * 1000), onlineAt: firestore.serverTimestamp() };
   await firestore.setDoc(firestore.doc(ben, "chatPresence", "ben"), presence);
@@ -160,7 +160,7 @@ try {
   check(denied, "Otro usuario pudo leer los cierres privados");
   removeChat();
   installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
-  await waitFor(() => document.querySelector(".chat-status").textContent.startsWith("Elige"), "No se restableció el chat oculto");
+  await waitFor(() => document.querySelector('.chat-picker [data-chat-conversation=""]'), "No se restableció el chat oculto");
   await new Promise(resolve => setTimeout(resolve, 500));
   check(!document.querySelector('.chat-picker [data-chat-conversation="ben"]'), "El privado cerrado reapareció al recargar");
   await firestore.addDoc(firestore.collection(ben, "liveChatPrivate", "ana_ben", "messages"), { senderId: "ben", text: "Reabrir", createdAt: firestore.serverTimestamp() });
@@ -348,7 +348,7 @@ try {
   }
   removeChat();
   installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
-  await waitFor(() => document.querySelector(".chat-status").textContent.startsWith("Elige"), "No se restableció el chat");
+  await waitFor(() => document.querySelector('.chat-picker [data-chat-conversation=""]'), "No se restableció el chat");
   const oldTime = new Date(Date.now() - 8 * 86400000).toISOString();
   const seedOld = async (path, fields) => {
     const response = await fetch(`${root}/${path}`, {

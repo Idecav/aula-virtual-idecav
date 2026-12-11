@@ -17,7 +17,7 @@ import { escapeHtml as esc, richField, richContent, richPayload, readRichFields,
 import { courseGradeAverages } from "./js/grades.js?v=2";
 import { createGradeReport } from "./js/grade-report.js?v=1";
 import { installBible, removeBible, dailyVerseCard } from "./js/bible.js?v=6";
-import { installChat, removeChat } from "./js/chat.js?v=8";
+import { installChat, removeChat } from "./js/chat.js?v=11";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
