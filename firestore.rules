@@ -36,6 +36,15 @@ service cloud.firestore {
         get(/databases/$(database)/documents/paymentRequests/$(paymentRequestId)).data.status == 'paid' &&
         get(/databases/$(database)/documents/paymentRequests/$(paymentRequestId)).data.verifiedAt is timestamp;
     }
+    function validChatReaction() {
+      let before = resource.data.get('reactions', {});
+      let after = request.resource.data.get('reactions', {});
+      return before is map && after is map &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions']) &&
+        after.diff(before).affectedKeys().hasOnly([request.auth.uid]) &&
+        (!(request.auth.uid in after) ||
+          after[request.auth.uid] in ['👍', '❤️', '😂', '😮', '😢', '🙏']);
+    }
     match /users/{uid} {
       allow read: if isAdmin() || (isStaff() && resource.data.role == 'student') ||
         (request.auth != null && request.auth.uid == uid);
@@ -105,6 +114,19 @@ service cloud.firestore {
         );
       allow delete: if isAdmin();
     }
+    match /chatPresence/{uid} {
+      allow read: if signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow create, update: if signedIn() && request.auth.uid == uid &&
+        exists(/databases/$(database)/documents/users/$(uid)) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.role != 'admin' &&
+        request.resource.data.keys().hasOnly(['role', 'loginAt', 'onlineAt']) &&
+        request.resource.data.keys().hasAll(['role', 'loginAt', 'onlineAt']) &&
+        request.resource.data.role == get(/databases/$(database)/documents/users/$(uid)).data.role &&
+        request.resource.data.loginAt == timestamp.value(request.auth.token.auth_time * 1000) &&
+        request.resource.data.onlineAt == request.time;
+      allow delete: if false;
+    }
     match /liveChat/group/messages/{messageId} {
       allow read: if signedIn();
       allow create: if signedIn() &&
@@ -115,7 +137,26 @@ service cloud.firestore {
         request.resource.data.text is string &&
         request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000 &&
         request.resource.data.createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        validChatReaction();
+      allow delete: if false;
+    }
+    match /liveChat/group/pins/{messageId} {
+      function original() {
+        return get(/databases/$(database)/documents/liveChat/group/messages/$(messageId)).data;
+      }
+      allow read: if signedIn();
+      allow create, update: if isAdmin() &&
+        exists(/databases/$(database)/documents/liveChat/group/messages/$(messageId)) &&
+        request.resource.data.keys().hasOnly(['senderId', 'text', 'expiresAt']) &&
+        request.resource.data.keys().hasAll(['senderId', 'text', 'expiresAt']) &&
+        request.resource.data.senderId == original().senderId &&
+        request.resource.data.text == original().text &&
+        request.resource.data.expiresAt is timestamp &&
+        request.resource.data.expiresAt > request.time &&
+        request.resource.data.expiresAt <= request.time + duration.value(7, 'd') + duration.value(5, 'm');
+      allow delete: if isAdmin();
     }
     match /liveChatPrivate/{roomId} {
       function member() {
@@ -123,35 +164,143 @@ service cloud.firestore {
       }
       allow read: if member();
       allow create: if signedIn() &&
-        request.resource.data.keys().hasOnly(['members']) &&
-        request.resource.data.keys().hasAll(['members']) &&
+        request.resource.data.keys().hasOnly(['members', 'state', 'initiatorId', 'createdAt']) &&
+        request.resource.data.keys().hasAll(['members', 'state', 'initiatorId', 'createdAt']) &&
         request.resource.data.members is list && request.resource.data.members.size() == 2 &&
         request.resource.data.members[0] is string && request.resource.data.members[1] is string &&
         request.resource.data.members[0] != request.resource.data.members[1] &&
         roomId == request.resource.data.members[0] + '_' + request.resource.data.members[1] &&
         request.auth.uid in request.resource.data.members &&
+        request.resource.data.initiatorId == request.auth.uid &&
+        request.resource.data.state == 'pending' && request.resource.data.createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)/messages/request) &&
+        getAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)/messages/request).data.senderId == request.auth.uid &&
         exists(/databases/$(database)/documents/users/$(request.resource.data.members[0])) &&
         exists(/databases/$(database)/documents/users/$(request.resource.data.members[1])) &&
         !isSuspended(get(/databases/$(database)/documents/users/$(request.resource.data.members[0])).data) &&
         !isSuspended(get(/databases/$(database)/documents/users/$(request.resource.data.members[1])).data);
-      allow update: if member() && request.resource.data == resource.data;
+      allow update: if member() && (
+        request.resource.data == resource.data ||
+        (resource.data.get('state', 'accepted') == 'pending' &&
+         request.auth.uid != resource.data.initiatorId &&
+         request.time < resource.data.createdAt + duration.value(7, 'd') &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state']) &&
+         request.resource.data.state in ['accepted', 'rejected']) ||
+        (resource.data.get('state', 'accepted') in ['pending', 'rejected'] &&
+         resource.data.createdAt + duration.value(7, 'd') <= request.time &&
+         !exists(/databases/$(database)/documents/liveChatPrivate/$(roomId)/messages/request) &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state', 'initiatorId', 'createdAt']) &&
+         request.resource.data.state == 'pending' && request.resource.data.initiatorId == request.auth.uid &&
+         request.resource.data.createdAt == request.time &&
+         existsAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)/messages/request) &&
+         getAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)/messages/request).data.senderId == request.auth.uid)
+      );
       allow delete: if false;
       match /messages/{messageId} {
+        function room() {
+          return get(/databases/$(database)/documents/liveChatPrivate/$(roomId)).data;
+        }
         function roomMember() {
           return signedIn() &&
             exists(/databases/$(database)/documents/liveChatPrivate/$(roomId)) &&
             request.auth.uid in get(/databases/$(database)/documents/liveChatPrivate/$(roomId)).data.members;
         }
         allow read: if roomMember();
-        allow create: if roomMember() &&
+        allow create: if signedIn() &&
+          existsAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)) &&
+          request.auth.uid in getAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)).data.members &&
+          (getAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)).data.get('state', 'accepted') == 'accepted' ||
+           (messageId == 'request' &&
+            getAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)).data.state == 'pending' &&
+            getAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)).data.initiatorId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/liveChatPrivate/$(roomId)).data.createdAt == request.time &&
+            (!exists(/databases/$(database)/documents/liveChatPrivate/$(roomId)) ||
+             (room().get('state', 'accepted') in ['pending', 'rejected'] &&
+              room().createdAt + duration.value(7, 'd') <= request.time)))) &&
           request.resource.data.keys().hasOnly(['senderId', 'text', 'createdAt']) &&
           request.resource.data.keys().hasAll(['senderId', 'text', 'createdAt']) &&
           request.resource.data.senderId == request.auth.uid &&
           request.resource.data.text is string &&
           request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000 &&
           request.resource.data.createdAt == request.time;
-        allow update, delete: if false;
+        allow update: if roomMember() && (validChatReaction() ||
+          (room().get('state', 'accepted') == 'accepted' &&
+           resource.data.senderId != request.auth.uid && !('readAt' in resource.data) &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']) &&
+           request.resource.data.readAt == request.time));
+        allow delete: if roomMember() && messageId == 'request' &&
+          room().get('state', 'accepted') in ['pending', 'rejected'] &&
+          resource.data.createdAt + duration.value(7, 'd') <= request.time;
       }
+    }
+    match /chatWorkGroups/{groupId} {
+      function invitationPath() {
+        return /databases/$(database)/documents/chatWorkInvites/$(groupId + '_' + request.auth.uid);
+      }
+      function groupMember() {
+        return signedIn() && request.auth.uid in resource.data.members;
+      }
+      allow read: if groupMember() || (signedIn() && exists(invitationPath()) &&
+        get(invitationPath()).data.recipientId == request.auth.uid);
+      allow create: if signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        request.resource.data.keys().hasOnly(['name', 'creatorId', 'members', 'createdAt']) &&
+        request.resource.data.keys().hasAll(['name', 'creatorId', 'members', 'createdAt']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 80 && request.resource.data.creatorId == request.auth.uid &&
+        request.resource.data.members == [request.auth.uid] && request.resource.data.createdAt == request.time;
+      allow update: if signedIn() &&
+        !(request.auth.uid in resource.data.members) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members']) &&
+        request.resource.data.members == resource.data.members.concat([request.auth.uid]) &&
+        exists(invitationPath()) && get(invitationPath()).data.status == 'pending' &&
+        getAfter(invitationPath()).data.status == 'accepted';
+      allow delete: if false;
+      match /messages/{messageId} {
+        function member() {
+          return signedIn() &&
+            exists(/databases/$(database)/documents/chatWorkGroups/$(groupId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/chatWorkGroups/$(groupId)).data.members;
+        }
+        allow read: if member();
+        allow create: if member() &&
+          request.resource.data.keys().hasOnly(['senderId', 'text', 'createdAt']) &&
+          request.resource.data.keys().hasAll(['senderId', 'text', 'createdAt']) &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.text is string &&
+          request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000 &&
+          request.resource.data.createdAt == request.time;
+        allow update: if member() && validChatReaction();
+        allow delete: if false;
+      }
+    }
+    match /chatWorkInvites/{inviteId} {
+      function groupPath() {
+        return /databases/$(database)/documents/chatWorkGroups/$(request.resource.data.groupId);
+      }
+      function validInvitation() {
+        return signedIn() &&
+          request.resource.data.keys().hasOnly(['groupId', 'groupName', 'creatorId', 'recipientId', 'status']) &&
+          request.resource.data.keys().hasAll(['groupId', 'groupName', 'creatorId', 'recipientId', 'status']) &&
+          request.resource.data.groupId is string && request.resource.data.recipientId is string &&
+          inviteId == request.resource.data.groupId + '_' + request.resource.data.recipientId &&
+          exists(groupPath()) && get(groupPath()).data.creatorId == request.auth.uid &&
+          request.resource.data.creatorId == request.auth.uid &&
+          request.resource.data.groupName == get(groupPath()).data.name &&
+          request.resource.data.status == 'pending' &&
+          !(request.resource.data.recipientId in get(groupPath()).data.members) &&
+          exists(/databases/$(database)/documents/users/$(request.resource.data.recipientId));
+      }
+      allow read: if signedIn() && request.auth.uid == resource.data.recipientId;
+      allow create: if validInvitation();
+      allow update: if (resource.data.status == 'rejected' && validInvitation() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])) ||
+        (signedIn() && resource.data.recipientId == request.auth.uid && resource.data.status == 'pending' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+         (request.resource.data.status == 'rejected' ||
+          (request.resource.data.status == 'accepted' &&
+           request.auth.uid in getAfter(groupPath()).data.members)));
+      allow delete: if false;
     }
     match /courses/{courseId} {
       allow read: if isStaff() || (signedIn() && resource.data.published == true);

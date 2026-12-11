@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><title>Prueba de integración del chat</title><link rel="stylesheet" href="../styles.css"></head>
+<head><meta charset="utf-8"><title>Prueba de integración del chat</title><link rel="stylesheet" href="../styles.css?v=36"></head>
 <body><pre id="result">Ejecutando en el emulador aislado...</pre>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
@@ -11,7 +11,8 @@ const result = document.getElementById("result");
 const projectId = "demo-aula-chat";
 const root = `http://127.0.0.1:18764/v1/projects/${projectId}/databases/(default)/documents`;
 const waitFor = async (condition, label) => {
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
     if (errors.length) throw new Error(errors.join(", "));
     if (condition()) return;
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -24,58 +25,274 @@ try {
   if (location.hostname !== "127.0.0.1") throw new Error("Ejecuta esta prueba solo desde el servidor local.");
   const reset = await fetch(`http://127.0.0.1:18764/emulator/v1/projects/${projectId}/databases/(default)/documents`, { method: "DELETE" });
   check(reset.ok, "No se pudo limpiar el emulador");
-  for (const [uid, name] of [["ana", "Ana Pérez"], ["ben", "Ben Soto"], ["cata", "Cata Rojas"]]) {
+  for (const [uid, name] of [["ana", "Ana Pérez"], ["ben", "Ben Soto"], ["cata", "Cata Rojas"], ["zed", "Zed Flores"]]) {
     const response = await fetch(`${root}/users/${uid}`, {
       method: "PATCH", headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
-      body: JSON.stringify({ fields: { name: { stringValue: name }, role: { stringValue: "student" } } })
+      body: JSON.stringify({ fields: { name: { stringValue: name }, role: { stringValue: uid === "ana" ? "admin" : "student" } } })
     });
     check(response.ok, "No se pudo preparar el usuario");
   }
+  const authTime = Math.floor(Date.now() / 1000);
   const connect = uid => {
     const app = initializeApp({ projectId, apiKey: "demo-key" }, `chat-${uid}`);
-    const db = firestore.getFirestore(app);
-    firestore.connectFirestoreEmulator(db, "127.0.0.1", 18764, { mockUserToken: { sub: uid, email: `${uid}@example.test` } });
+    const db = firestore.initializeFirestore(app, { experimentalForceLongPolling: true, experimentalLongPollingOptions: { timeoutSeconds: 5 } });
+    firestore.connectFirestoreEmulator(db, "127.0.0.1", 18764, { mockUserToken: { sub: uid, email: `${uid}@example.test`, auth_time: authTime } });
     return db;
   };
   const ana = connect("ana");
   const ben = connect("ben");
   const cata = connect("cata");
+  const zed = connect("zed");
   await firestore.setDoc(firestore.doc(ben, "chatProfiles", "ben"), { name: "Ben Soto", photoUrl: "" });
   await firestore.setDoc(firestore.doc(cata, "chatProfiles", "cata"), { name: "Cata Rojas", photoUrl: "" });
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 0);
   installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
-  await waitFor(() => [...document.querySelectorAll(".chat-picker option")].some(option => option.value === "ben"), "No aparece el contacto");
   await waitFor(() => document.querySelector(".chat-status").textContent.startsWith("Elige"), "No se conectó el chat");
   await new Promise(resolve => setTimeout(resolve, 500));
-  await firestore.addDoc(firestore.collection(ben, "liveChat", "group", "messages"), { senderId: "ben", text: "Hola a todos", createdAt: firestore.serverTimestamp() });
+  const presence = { role: "student", loginAt: firestore.Timestamp.fromMillis(authTime * 1000), onlineAt: firestore.serverTimestamp() };
+  await firestore.setDoc(firestore.doc(ben, "chatPresence", "ben"), presence);
+  await waitFor(() => document.querySelector('.chat-online [data-chat-conversation="ben"]'), "No aparece el alumno en línea");
+  await waitFor(() => document.querySelector(".chat-login-notice").textContent.includes("Ben Soto ha iniciado sesión"), "No aparece el aviso de inicio de sesión");
+  let denied = false;
+  try { await firestore.setDoc(firestore.doc(ana, "chatPresence", "ana"), { ...presence, role: "admin" }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió mostrar al administrador como conectado");
+  denied = false;
+  try { await firestore.setDoc(firestore.doc(cata, "chatPresence", "ben"), presence); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un miembro pudo modificar la presencia de otro");
+  const groupMessage = await firestore.addDoc(firestore.collection(ben, "liveChat", "group", "messages"), { senderId: "ben", text: "Hola a todos", createdAt: firestore.serverTimestamp() });
   await waitFor(() => document.title.startsWith("(1) "), "No se notificó el mensaje grupal");
   document.querySelector(".chat-toggle").click();
   await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Hola a todos"), "No aparece el mensaje grupal");
   check(!document.title.startsWith("(1) "), "No se limpió el aviso");
-  const select = document.querySelector(".chat-picker select");
-  select.value = "ben";
-  select.dispatchEvent(new Event("change"));
+  document.querySelector(".chat-message summary").click();
+  document.querySelector('[data-chat-action=react][data-emoji="❤️"]').click();
+  await waitFor(() => document.querySelector(".chat-reaction-counts")?.textContent.includes("❤️ 1"), "No aparece la reacción");
+  check((await firestore.getDoc(firestore.doc(ben, "liveChat", "group", "messages", groupMessage.id))).data().reactions.ana === "❤️", "La reacción no se guardó");
+  document.querySelector('[data-chat-action=react][data-emoji="👍"]').click();
+  await waitFor(() => document.querySelector(".chat-reaction-counts")?.textContent.includes("👍 1"), "No se cambió la reacción");
+  document.querySelector('[data-chat-action=react][data-emoji="👍"]').click();
+  await waitFor(() => !document.querySelector(".chat-reaction-counts"), "No se quitó la reacción");
+  document.querySelector('[data-chat-action=react][data-emoji="❤️"]').click();
+  await waitFor(() => document.querySelector(".chat-reaction-counts")?.textContent.includes("❤️ 1"), "No se restauró la reacción");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(ben, "liveChat", "group", "messages", groupMessage.id), new firestore.FieldPath("reactions", "ana"), "👍"); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Otro usuario pudo modificar la reacción ajena");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(ben, "liveChat", "group", "messages", groupMessage.id), new firestore.FieldPath("reactions", "ben"), "🔥"); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió una reacción inválida");
+  document.querySelector(".chat-message summary").click();
+  document.querySelector("[data-chat-pin-duration]").value = "hour";
+  document.querySelector("[data-chat-action=pin]").click();
+  await waitFor(() => document.querySelector(".chat-pins").textContent.includes("Hola a todos"), "No aparece el mensaje fijado");
+  const pin = await firestore.getDoc(firestore.doc(ben, "liveChat", "group", "pins", groupMessage.id));
+  check(pin.exists() && Math.abs(pin.data().expiresAt.toMillis() - Date.now() - 3600000) < 10000, "La caducidad del mensaje fijado es incorrecta");
+  denied = false;
+  try { await firestore.deleteDoc(firestore.doc(ben, "liveChat", "group", "pins", groupMessage.id)); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un alumno pudo desfijar un mensaje");
+  denied = false;
+  try { await firestore.setDoc(firestore.doc(ben, "liveChat", "group", "pins", groupMessage.id), { senderId: "ben", text: "Hola a todos", expiresAt: firestore.Timestamp.fromMillis(Date.now() + 3600000) }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un alumno pudo fijar un mensaje");
+  denied = false;
+  try { await firestore.setDoc(firestore.doc(ana, "liveChat", "group", "pins", groupMessage.id), { senderId: "ben", text: "Texto falso", expiresAt: firestore.Timestamp.fromMillis(Date.now() + 3600000) }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió fijar un texto distinto del original");
+  document.querySelector("[data-chat-action=unpin]").click();
+  await waitFor(() => document.querySelector(".chat-pins").hidden, "No se desfijó el mensaje");
+  const expiry = new Date(Date.now() + 1800).toISOString();
+  const seed = await fetch(`${root}/liveChat/group/pins/${groupMessage.id}`, {
+    method: "PATCH", headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
+    body: JSON.stringify({ fields: { senderId: { stringValue: "ben" }, text: { stringValue: "Hola a todos" }, expiresAt: { timestampValue: expiry } } })
+  });
+  check(seed.ok, "No se pudo preparar la caducidad");
+  await waitFor(() => !document.querySelector(".chat-pins").hidden, "No aparece el fijado temporal");
+  await waitFor(() => document.querySelector(".chat-pins").hidden, "El fijado no caducó");
+  const activePins = await firestore.getDocs(firestore.query(firestore.collection(ana, "liveChat", "group", "pins"), firestore.where("expiresAt", ">", firestore.Timestamp.now())));
+  check(activePins.empty, "El fijado vencido reaparecería al recargar");
+  document.querySelector(".chat-message summary").click();
+  document.querySelector("[data-chat-action=private]").click();
+  check(document.querySelector('.chat-picker [data-chat-conversation="ben"][aria-pressed="true"]'), "El menú no abrió el chat privado");
   const text = document.querySelector(".chat-form textarea");
   text.value = "Hola Ben";
   document.querySelector(".chat-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Hola Ben"), "No se envió el mensaje privado");
   const received = await firestore.getDocs(firestore.query(firestore.collection(ben, "liveChatPrivate", "ana_ben", "messages"), firestore.orderBy("createdAt")));
   check(received.docs.some(item => item.data().text === "Hola Ben"), "El destinatario no puede leer el privado");
-  select.value = "";
-  select.dispatchEvent(new Event("change"));
+  const privateMessage = received.docs.find(item => item.data().text === "Hola Ben");
+  check(privateMessage.id === "request", "No se creó la solicitud inicial");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(ben, "liveChatPrivate", "ana_ben", "messages", privateMessage.id), { readAt: firestore.serverTimestamp() }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió confirmar la lectura antes de aceptar");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(ana, "liveChatPrivate", "ana_ben"), { state: "accepted" }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "El remitente pudo aceptar su propia solicitud");
+  denied = false;
+  try { await firestore.addDoc(firestore.collection(ana, "liveChatPrivate", "ana_ben", "messages"), { senderId: "ana", text: "Segundo", createdAt: firestore.serverTimestamp() }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió continuar antes de aceptar");
+  await firestore.updateDoc(firestore.doc(ben, "liveChatPrivate", "ana_ben"), { state: "accepted" });
+  await firestore.updateDoc(firestore.doc(ben, "liveChatPrivate", "ana_ben", "messages", privateMessage.id), { readAt: firestore.serverTimestamp() });
+  await waitFor(() => document.querySelector(".chat-read")?.textContent === "Leído", "No aparece la confirmación de lectura");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(cata, "liveChatPrivate", "ana_ben", "messages", privateMessage.id), new firestore.FieldPath("reactions", "cata"), "👍"); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un tercero pudo reaccionar en una conversación privada");
+  document.querySelector('.chat-picker [data-chat-conversation=""]').click();
   await firestore.addDoc(firestore.collection(ben, "liveChatPrivate", "ana_ben", "messages"), { senderId: "ben", text: "Respuesta", createdAt: firestore.serverTimestamp() });
   await waitFor(() => document.title.startsWith("(1) "), "No se notificó la respuesta privada");
-  select.value = "ben";
-  select.dispatchEvent(new Event("change"));
+  document.querySelector('.chat-picker [data-chat-conversation="ben"]').click();
   check(!document.title.startsWith("(1) "), "No se limpió el aviso privado");
-  select.value = "";
-  select.dispatchEvent(new Event("change"));
-  await firestore.setDoc(firestore.doc(cata, "liveChatPrivate", "ana_cata"), { members: ["ana", "cata"] });
-  await firestore.addDoc(firestore.collection(cata, "liveChatPrivate", "ana_cata", "messages"), { senderId: "cata", text: "Primera conversación", createdAt: firestore.serverTimestamp() });
+  document.querySelector('.chat-picker [data-chat-conversation=""]').click();
+  const firstPrivate = firestore.writeBatch(cata);
+  firstPrivate.set(firestore.doc(cata, "liveChatPrivate", "ana_cata"), { members: ["ana", "cata"], state: "pending", initiatorId: "cata", createdAt: firestore.serverTimestamp() });
+  firstPrivate.set(firestore.doc(cata, "liveChatPrivate", "ana_cata", "messages", "request"), { senderId: "cata", text: "Primera conversación", createdAt: firestore.serverTimestamp() });
+  await firstPrivate.commit();
   await waitFor(() => document.title.startsWith("(1) "), "No se notificó una conversación nueva");
-  select.value = "cata";
-  select.dispatchEvent(new Event("change"));
+  document.querySelector('.chat-picker [data-chat-conversation="cata"]').click();
   await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Primera conversación"), "No aparece la conversación nueva");
+  check(document.querySelector('[data-chat-action="accept-private"]'), "No aparece la solicitud para el receptor");
+  document.querySelector('[data-chat-action="reject-private"]').click();
+  await waitFor(() => document.querySelector(".chat-private-state").textContent.includes("rechazada"), "No se rechazó la solicitud");
+  denied = false;
+  try { await firestore.deleteDoc(firestore.doc(ana, "liveChatPrivate", "ana_cata", "messages", "request")); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió borrar la solicitud antes de una semana");
+
+  document.querySelector(".chat-group-name").value = "Grupo de trabajo";
+  document.querySelector('[data-chat-action="create-group"]').click();
+  await waitFor(() => [...document.querySelectorAll("[data-chat-group]")].some(button => button.textContent === "Grupo de trabajo"), "No aparece el grupo como pestaña");
+  const groupButton = [...document.querySelectorAll("[data-chat-group]")].find(button => button.textContent === "Grupo de trabajo");
+  const groupId = groupButton.dataset.chatGroup;
+  groupButton.click();
+  document.querySelector(".chat-group-invite select").value = "ben";
+  document.querySelector('[data-chat-action="invite-member"]').click();
+  const inviteRef = firestore.doc(ben, "chatWorkInvites", `${groupId}_ben`);
+  await waitFor(() => document.querySelector(".chat-status").textContent === "Invitación enviada.", "No se envió la invitación");
+  check((await firestore.getDoc(inviteRef)).data().status === "pending", "No se guardó la invitación");
+  denied = false;
+  try { await firestore.getDoc(firestore.doc(cata, "chatWorkGroups", groupId)); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un tercero pudo leer el grupo");
+  denied = false;
+  try { await firestore.updateDoc(firestore.doc(ben, "chatWorkGroups", groupId), { members: ["ana", "ben"] }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se pudo entrar sin aceptar la invitación");
+  await firestore.runTransaction(ben, async transaction => {
+    const ref = firestore.doc(ben, "chatWorkGroups", groupId);
+    const group = await transaction.get(ref);
+    transaction.update(ref, { members: [...group.data().members, "ben"] });
+    transaction.update(inviteRef, { status: "accepted" });
+  });
+  await firestore.addDoc(firestore.collection(ben, "chatWorkGroups", groupId, "messages"), { senderId: "ben", text: "Hola grupo", createdAt: firestore.serverTimestamp() });
+  await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Hola grupo"), "No aparece el mensaje del grupo");
+  denied = false;
+  try { await firestore.addDoc(firestore.collection(cata, "chatWorkGroups", groupId, "messages"), { senderId: "cata", text: "Intrusa", createdAt: firestore.serverTimestamp() }); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un tercero pudo escribir en el grupo");
+  const cataInvite = firestore.doc(ana, "chatWorkInvites", `${groupId}_cata`);
+  const invitation = { groupId, groupName: "Grupo de trabajo", creatorId: "ana", recipientId: "cata", status: "pending" };
+  denied = false;
+  try { await firestore.setDoc(firestore.doc(ben, "chatWorkInvites", `${groupId}_cata`), invitation); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un miembro que no es el creador pudo invitar");
+  await firestore.setDoc(cataInvite, invitation);
+  const testUser = uid => ({ uid, getIdTokenResult: async () => ({ authTime: new Date(authTime * 1000).toUTCString() }) });
+  removeChat();
+  installChat({ db: cata, user: testUser("cata"), firestore, report: error => errors.push(error.message) });
+  await waitFor(() => document.querySelector('[data-chat-action="reject-invite"]'), "La invitada no recibió la invitación");
+  check(!document.querySelector(".chat-badge").hidden && /^\([1-9]\d*\+?\) /.test(document.title), `La invitación no aparece en el indicador: ${document.title}`);
+  document.querySelector(".chat-toggle").click();
+  document.querySelector('[data-chat-action="reject-invite"]').click();
+  await waitFor(() => !document.querySelector('[data-chat-action="reject-invite"]'), "No se rechazó la invitación");
+  let rejected = false;
+  for (let i = 0; i < 100; i++) {
+    const response = await fetch(`${root}/chatWorkInvites/${groupId}_cata`, { headers: { Authorization: "Bearer owner" } });
+    const body = await response.json();
+    if (body.fields?.status?.stringValue === "rejected") { rejected = true; break; }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  check(rejected, "El rechazo no llegó al servidor");
+  await firestore.setDoc(cataInvite, invitation);
+  await waitFor(() => document.querySelector('[data-chat-action="accept-invite"]'), "No se pudo reenviar la invitación");
+  document.querySelector('[data-chat-action="accept-invite"]').click();
+  await waitFor(() => document.querySelector(`[data-chat-group="${groupId}"]`), "El grupo aceptado no apareció como pestaña");
+  document.querySelector(`[data-chat-group="${groupId}"]`).click();
+  document.querySelector(".chat-form textarea").value = "Mensaje desde el grupo";
+  document.querySelector(".chat-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Mensaje desde el grupo"), "La invitada no pudo escribir desde el chat");
+  denied = false;
+  try { await firestore.getDocs(firestore.collection(zed, "chatWorkGroups", groupId, "messages")); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Un tercero pudo leer mensajes del grupo");
+  const readingMessage = await firestore.addDoc(firestore.collection(ana, "liveChatPrivate", "ana_ben", "messages"), {
+    senderId: "ana", text: "Lectura visible", createdAt: firestore.serverTimestamp()
+  });
+  removeChat();
+  installChat({ db: ben, user: testUser("ben"), firestore, report: error => errors.push(error.message) });
+  await waitFor(() => document.querySelector('.chat-picker [data-chat-conversation="ana"]'), "No aparece la conversación anterior del destinatario");
+  document.querySelector(".chat-toggle").click();
+  document.querySelector('.chat-picker [data-chat-conversation="ana"]').click();
+  await waitFor(() => document.querySelector(".chat-messages").textContent.includes("Lectura visible"), "No aparece el mensaje para leer");
+  let readConfirmed = false;
+  const readDeadline = Date.now() + 60000;
+  while (Date.now() < readDeadline) {
+    const response = await fetch(`${root}/liveChatPrivate/ana_ben/messages/${readingMessage.id}`, { headers: { Authorization: "Bearer owner" } });
+    const body = await response.json();
+    if (body.fields?.readAt) { readConfirmed = true; break; }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if (!readConfirmed) {
+    const list = document.querySelector(".chat-messages");
+    const rect = element => { const bounds = element.getBoundingClientRect(); return [bounds.top, bounds.bottom]; };
+    const room = await firestore.getDoc(firestore.doc(ben, "liveChatPrivate", "ana_ben"));
+    throw new Error(`Abrir el mensaje visible no confirmó su lectura: ${JSON.stringify({ hidden: document.hidden, room: room.data().state, list: rect(list), items: [...list.querySelectorAll(".chat-message")].map(rect) })}`);
+  }
+  removeChat();
+  installChat({ db: ana, user: { uid: "ana" }, firestore, report: error => errors.push(error.message) });
+  await waitFor(() => document.querySelector(".chat-status").textContent.startsWith("Elige"), "No se restableció el chat");
+  const oldTime = new Date(Date.now() - 8 * 86400000).toISOString();
+  const seedOld = async (path, fields) => {
+    const response = await fetch(`${root}/${path}`, {
+      method: "PATCH", headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
+      body: JSON.stringify({ fields })
+    });
+    check(response.ok, `No se pudo preparar ${path}`);
+  };
+  await seedOld("liveChatPrivate/ana_ben/messages/old", {
+    senderId: { stringValue: "ben" }, text: { stringValue: "Mensaje aceptado antiguo" }, createdAt: { timestampValue: oldTime }
+  });
+  denied = false;
+  try { await firestore.deleteDoc(firestore.doc(ana, "liveChatPrivate", "ana_ben", "messages", "old")); }
+  catch (error) { denied = error.code === "permission-denied"; }
+  check(denied, "Se permitió borrar un mensaje aceptado por antigüedad");
+  await seedOld("liveChatPrivate/ana_zed/messages/request", {
+    senderId: { stringValue: "zed" }, text: { stringValue: "Solicitud vencida" }, createdAt: { timestampValue: oldTime }
+  });
+  await seedOld("liveChatPrivate/ana_zed", {
+    members: { arrayValue: { values: [{ stringValue: "ana" }, { stringValue: "zed" }] } },
+    state: { stringValue: "pending" }, initiatorId: { stringValue: "zed" }, createdAt: { timestampValue: oldTime }
+  });
+  let expiredRemoved = false;
+  const expiryDeadline = Date.now() + 60000;
+  while (Date.now() < expiryDeadline) {
+    const response = await fetch(`${root}/liveChatPrivate/ana_zed/messages/request`, { headers: { Authorization: "Bearer owner" } });
+    if (response.status === 404) { expiredRemoved = true; break; }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  check(expiredRemoved, "No se eliminó la solicitud vencida al conectarse un participante");
+  const renewal = firestore.writeBatch(ana);
+  renewal.update(firestore.doc(ana, "liveChatPrivate", "ana_zed"), { state: "pending", initiatorId: "ana", createdAt: firestore.serverTimestamp() });
+  renewal.set(firestore.doc(ana, "liveChatPrivate", "ana_zed", "messages", "request"), { senderId: "ana", text: "Nueva solicitud", createdAt: firestore.serverTimestamp() });
+  await renewal.commit();
+  check((await firestore.getDoc(firestore.doc(ana, "liveChatPrivate", "ana_zed", "messages", "request"))).data().text === "Nueva solicitud", "No se pudo renovar la solicitud");
   check(errors.length === 0, `Errores de chat: ${errors.join(", ")}`);
   result.textContent = "PASS";
 } catch (error) {

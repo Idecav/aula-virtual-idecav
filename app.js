@@ -5,7 +5,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, getCountFromServer, addDoc, setDoc, updateDoc,
-  query, where, orderBy, endBefore, limitToLast, onSnapshot, serverTimestamp, Timestamp, deleteDoc, deleteField, runTransaction, writeBatch
+  query, where, orderBy, endBefore, limitToLast, onSnapshot, serverTimestamp, Timestamp, FieldPath, deleteDoc, deleteField, runTransaction, writeBatch
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import {
   getStorage, ref as storageRef, deleteObject, uploadBytes, getDownloadURL
@@ -17,7 +17,7 @@ import { escapeHtml as esc, richField, richContent, richPayload, readRichFields,
 import { courseGradeAverages } from "./js/grades.js?v=2";
 import { createGradeReport } from "./js/grade-report.js?v=1";
 import { installBible, removeBible, dailyVerseCard } from "./js/bible.js?v=6";
-import { installChat, removeChat } from "./js/chat.js?v=1";
+import { installChat, removeChat } from "./js/chat.js?v=7";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -614,7 +614,7 @@ async function enter(user, initialProfile = {}) {
   });
   installChat({
     db, user, report,
-    firestore: { collection, doc, setDoc, addDoc, getDocs, query, where, orderBy, endBefore, limitToLast, onSnapshot, serverTimestamp }
+    firestore: { collection, doc, setDoc, addDoc, updateDoc, deleteDoc, deleteField, FieldPath, Timestamp, getDoc, getDocs, query, where, orderBy, endBefore, limitToLast, onSnapshot, serverTimestamp, writeBatch, runTransaction }
   });
   await render();
 }

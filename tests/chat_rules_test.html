@@ -47,7 +47,8 @@ try {
   expect("Publicar perfil propio", await write("chatProfiles/ana", "ana", { name: "Ana Pérez", photoUrl: "" }), true);
   expect("Impedir nombre falso", await write("chatProfiles/ana", "ana", { name: "Ben Soto", photoUrl: "" }), false);
   expect("Impedir modificar perfil ajeno", await write("chatProfiles/ana", "ben", { name: "Ana Pérez", photoUrl: "" }), false);
-  expect("Crear sala privada", await write("liveChatPrivate/ana_ben", "ana", { members: ["ana", "ben"] }), true);
+  expect("No crear sala sin solicitud", await write("liveChatPrivate/ana_ben", "ana", { members: ["ana", "ben"] }), false);
+  expect("Preparar sala anterior", await write("liveChatPrivate/ana_ben", "owner", { members: ["ana", "ben"] }), true);
   expect("Impedir ocupar un identificador ajeno", await write("liveChatPrivate/ben_otra", "ana", { members: ["ana", "otra"] }), false);
   expect("Reabrir sala existente", await write("liveChatPrivate/ana_ben", "ben", { members: ["ana", "ben"] }), true);
   expect("Participante lee sala", await request("GET", `${root}/liveChatPrivate/ana_ben`, "ben"), true);
